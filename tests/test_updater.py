@@ -22,6 +22,7 @@ from hercpysert import (
     Ignore,
     Inspector,
     LogicalOr,
+    Review,
     UpdateResult,
     Updater,
     Upsert,
@@ -72,15 +73,19 @@ def test_bad_settings_fail_before_any_records() -> None:
 # ---- orchestration ----------------------------------------------------------------
 
 
-def test_run_passes_merged_records_and_lists_unkeyed_ones_first() -> None:
+def test_run_passes_merged_records_and_lists_batch_problems_first() -> None:
     consolidator = create_autospec(Consolidator, instance=True)
     upsert = create_autospec(Upsert, instance=True)
     # instance attributes are invisible to autospec, so set them directly
     consolidator.inspector = upsert.inspector = Inspector(Member)
     consolidator.field_settings = upsert.field_settings = {}
     merged = {(1,): {"number": 1}}
-    consolidator.consolidate.return_value = (merged, [{"name": "x"}, {"name": "y"}])
-    upsert.apply.return_value = UpdateResult(added=[(1,)], rejected=[((2,), "why")])
+    within = ((1,), "name", "Ann", "Bo")
+    consolidator.consolidate.return_value = (merged, [{"name": "x"}, {"name": "y"}], [within])
+    stored = ((1,), "name", "Annie", "Ann")
+    upsert.apply.return_value = UpdateResult(
+        added=[(1,)], rejected=[((2,), "why")], conflicts=[stored]
+    )
     session = create_autospec(Session, instance=True)
     records = [{"number": 1}]
 
@@ -95,6 +100,7 @@ def test_run_passes_merged_records_and_lists_unkeyed_ones_first() -> None:
             ({"name": "y"}, "no usable key"),
             ((2,), "why"),
         ],
+        conflicts=[within, stored],
     )
 
 
@@ -191,3 +197,28 @@ def test_open_enrollment_matches_across_runs(db_session: Session) -> None:
         changes=[((member_id, date(2024, 8, 26), None), "note", "a", "b")]
     )
     assert count_rows(db_session, Enrollment) == 1
+
+
+def test_review_reports_conflicts_within_the_batch_and_with_stored_rows(
+    db_session: Session,
+) -> None:
+    updater = Updater.for_model(Member, {"name": FieldSettings(Review())})
+    updater.run(db_session, [{"number": 1, "name": "Ann"}])
+    result = updater.run(
+        db_session,
+        [
+            {"number": 1, "name": "Annie"},
+            {"number": 1, "name": "Anne"},
+            {"number": 2, "name": "Bo"},
+            {"number": 2, "name": "Bob"},
+        ],
+    )
+    assert result == UpdateResult(
+        added=[(2,)],
+        conflicts=[
+            ((1,), "name", "Annie", "Anne"),
+            ((2,), "name", "Bo", "Bob"),
+            ((1,), "name", "Ann", "Annie"),
+        ],
+    )
+    assert_stored(db_session, Member, {(1,): {"name": "Ann"}, (2,): {"name": "Bo"}})

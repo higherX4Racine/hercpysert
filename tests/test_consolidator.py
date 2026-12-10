@@ -19,6 +19,7 @@ from hercpysert import (
     Key,
     LogicalOr,
     Record,
+    Review,
     Rounded,
     Trimmed,
 )
@@ -279,7 +280,7 @@ def test_consolidate(
     merged: dict[Key, Record],
     rejected: list[Record],
 ) -> None:
-    assert consolidator(model, settings).consolidate(records) == (merged, rejected)
+    assert consolidator(model, settings).consolidate(records) == (merged, rejected, [])
 
 
 def test_combiner_gets_old_then_new() -> None:
@@ -296,8 +297,8 @@ def test_combiner_gets_old_then_new() -> None:
 
 def test_output_can_be_fed_back_in() -> None:
     c = consolidator(Member, {"visits": FieldSettings(Add())})
-    first, _ = c.consolidate([{"number": 1, "visits": 2}])
-    again, _ = c.consolidate([*first.values(), {"number": 1, "visits": 3}])
+    first, _, _ = c.consolidate([{"number": 1, "visits": 2}])
+    again, _, _ = c.consolidate([*first.values(), {"number": 1, "visits": 3}])
     assert again == {(1,): {"number": 1, "visits": 5}}
 
 
@@ -313,5 +314,43 @@ def test_any_iterable_works() -> None:
         yield {"number": 1, "name": "Ann"}
         yield {"number": 2, "name": "Bo"}
 
-    merged, _ = consolidator(Member).consolidate(rows())
+    merged, _, _ = consolidator(Member).consolidate(rows())
     assert list(merged) == [(1,), (2,)]
+
+
+# ---- conflicts in Review fields ---------------------------------------------------
+
+
+def test_review_keeps_the_first_value_and_reports_the_others() -> None:
+    c = consolidator(Member, {"name": FieldSettings(Review())})
+    merged, rejected, conflicts = c.consolidate(
+        [
+            {"number": 1, "name": "Ann"},
+            {"number": 1, "name": "Ann"},
+            {"number": 1, "name": "Annie"},
+            {"number": 1, "name": ""},
+            {"number": 1, "name": "Anne"},
+            {"number": 2, "name": "Bo"},
+        ]
+    )
+    assert merged == {(1,): {"number": 1, "name": "Ann"}, (2,): {"number": 2, "name": "Bo"}}
+    assert not rejected
+    assert conflicts == [((1,), "name", "Ann", "Annie"), ((1,), "name", "Ann", "Anne")]
+
+
+def test_review_uses_the_fields_comparer() -> None:
+    c = consolidator(Member, {"nickname": FieldSettings(Review(), CaseInsensitive())})
+    _, _, conflicts = c.consolidate([{"number": 1, "nickname": n} for n in ["al", "AL", "Bo"]])
+    assert conflicts == [((1,), "nickname", "al", "Bo")]
+
+
+def test_review_conflicts_use_the_merged_records_key() -> None:
+    c = consolidator(
+        Member,
+        {"number": FieldSettings(comparer=Rounded(0)), "name": FieldSettings(Review())},
+    )
+    merged, _, conflicts = c.consolidate(
+        [{"number": 1, "name": "Ann"}, {"number": 1.2, "name": "Bo"}]
+    )
+    assert list(merged) == [(1,)]
+    assert conflicts == [((1,), "name", "Ann", "Bo")]

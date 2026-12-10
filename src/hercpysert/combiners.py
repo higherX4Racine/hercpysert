@@ -1,10 +1,11 @@
 ## Copyright (C) 2026 by Higher Expectations for Racine County
 r"""Ready-made combiners: functions that merge an older and a newer value.
 
-A :class:`~hercpysert.Consolidator` calls a field's combiner as
-``combiner(old, new)`` each time a later record has a value for that field.
-It never calls a combiner for a field's first value, which is stored as is,
-and blank values (``None`` or ``""``) never reach a combiner.
+:meth:`~hercpysert.Merger.merge` calls a field's combiner as
+``combiner(old, new)``: the Consolidator each time a later record has a value
+for that field, and Upsert with a stored value and an incoming one. A field's
+first value is stored as is, and blank values (``None`` or ``""``) never reach
+a combiner.
 
 Any ``(old, new) -> value`` callable works as a combiner; these classes cover
 the common cases. Each is an immutable callable object, so one instance can be
@@ -28,6 +29,21 @@ class Overwrite:
 @dataclass(frozen=True, slots=True)
 class Ignore:
     r"""The older value wins, so a field keeps its first non-blank value."""
+
+    def __call__(self, old: Any, new: Any) -> Any:  # pylint: disable=unused-argument
+        return old
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    r"""The older value wins, and a differing newer value is reported.
+
+    Use Review for a field whose disagreements a person should settle. Like
+    :class:`Ignore`, it keeps the older value: within a batch, the first
+    record's; against the database, the stored one. Unlike Ignore, each
+    newer value that differs under the field's comparer is listed in
+    ``UpdateResult.conflicts`` as ``(key, field, kept, reported)``.
+    """
 
     def __call__(self, old: Any, new: Any) -> Any:  # pylint: disable=unused-argument
         return old

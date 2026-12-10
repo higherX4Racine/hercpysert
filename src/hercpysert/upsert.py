@@ -118,7 +118,7 @@ class Upsert(Merger):
                 new_rows.append(row)
                 result.added.append(key)
             else:
-                diff = self._merged_changes(current, record)
+                diff = self._merged_changes(key, current, record, result)
                 if diff:
                     result.changes.extend((key, f, current[f], v) for f, v in diff.items())
                     pk = {p: current[p] for p in self.inspector.primary_keys}
@@ -130,12 +130,19 @@ class Upsert(Merger):
             session.execute(update(self.inspector.model), update_rows)
         return result
 
-    def _merged_changes(self, stored: Record, incoming: Record) -> Record:
-        r"""The merged value of each field whose merge changed its stored value."""
+    def _merged_changes(
+        self, key: Key, stored: Record, incoming: Record, result: UpdateResult
+    ) -> Record:
+        r"""The merged value of each field whose merge changed its stored value.
+
+        Conflicts in Review fields are added to ``result``.
+        """
         changes: Record = {}
         for field in self.inspector.unconstrained_fields:
             if field not in incoming:
                 continue
+            if self.conflicts(field, stored[field], incoming[field]):
+                result.conflicts.append((key, field, stored[field], incoming[field]))
             merged = self.merge(field, stored[field], incoming[field])
             if self.compare(field, merged) != self.compare(field, stored[field]):
                 changes[field] = merged

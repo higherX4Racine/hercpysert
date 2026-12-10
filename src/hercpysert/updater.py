@@ -67,9 +67,11 @@ class Updater:
         r"""Consolidate ``records`` in the order given and apply them.
 
         Records that no key could be read from are listed first in
-        ``rejected``, followed by any the Upsert rejected.
+        ``rejected``, followed by any the Upsert rejected. Likewise, conflicts
+        within the batch come before conflicts with stored rows.
         """
-        merged, unkeyed = self.consolidator.consolidate(records)
+        merged, unkeyed, conflicts = self.consolidator.consolidate(records)
         result = self.upsert.apply(session, merged)
         result.rejected[:0] = [(record, "no usable key") for record in unkeyed]
+        result.conflicts[:0] = conflicts
         return result

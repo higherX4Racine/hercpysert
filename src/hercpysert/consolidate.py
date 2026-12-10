@@ -8,7 +8,7 @@ from typing import Any
 
 from .merger import Merger
 from .text import clean, is_blank
-from .typedefs import Key, Record
+from .typedefs import Conflict, Key, Record
 
 
 class Consolidator(Merger):
@@ -36,7 +36,7 @@ class Consolidator(Merger):
 
     def consolidate(
         self, records: Iterable[Record]
-    ) -> tuple[dict[Key, Record], list[Record]]:
+    ) -> tuple[dict[Key, Record], list[Record], list[Conflict]]:
         r"""Merge records in the order received; one record per key.
 
         Records whose keys are the same under their fields' comparers are
@@ -49,14 +49,16 @@ class Consolidator(Merger):
 
         Returns
         -------
-        tuple[dict[Key, Record], list[Record]]
+        tuple[dict[Key, Record], list[Record], list[Conflict]]
             The merged records, each holding its key fields and consolidated
-            unconstrained fields, and the records rejected because a key field
-            was blank.
+            unconstrained fields; the records rejected because a key field
+            was blank; and the conflicts in Review fields, each keyed like
+            its merged record.
         """
         key_fields = self.inspector.key_fields
         merged: dict[Key, Record] = {}  # by compared key
         rejected: list[Record] = []
+        conflicts: list[Conflict] = []
         for record in records:
             key = self.key_for(record)
             if key is None:
@@ -72,9 +74,15 @@ class Consolidator(Merger):
                 value = clean(record.get(field))
                 if is_blank(value):
                     continue
-                target[field] = self.merge(field, target.get(field), value)
+                older = target.get(field)
+                if self.conflicts(field, older, value):
+                    conflicts.append(
+                        (tuple(target[f] for f in key_fields), field, older, value)
+                    )
+                target[field] = self.merge(field, older, value)
 
-        return {tuple(r[f] for f in key_fields): r for r in merged.values()}, rejected
+        consolidated = {tuple(r[f] for f in key_fields): r for r in merged.values()}
+        return consolidated, rejected, conflicts
 
     def key_for(self, row: Record) -> Key | None:
         r"""The row's key as a tuple, or None if it can't identify a record.

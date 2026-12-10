@@ -19,6 +19,8 @@ ALIASES: list[tuple[str, Any]] = [
     ("Key", tuple[Any, ...]),
     ("FieldNames", tuple[str, ...]),
     ("Combiner", Callable[[Any, Any], Any]),
+    ("Comparer", Callable[[Any], Any]),
+    ("Conflict", tuple[typedefs.Key, str, Any, Any]),
     ("NullPattern", tuple[bool, ...]),
 ]
 
@@ -31,7 +33,10 @@ def test_alias_values(name: str, expected: Any) -> None:
     assert alias.__value__ == expected
 
 
-@pytest.mark.parametrize("name", ["Record", "Key", "FieldNames", "Combiner"])
+PUBLIC = ["Record", "Key", "FieldNames", "Combiner", "Comparer", "Conflict"]
+
+
+@pytest.mark.parametrize("name", PUBLIC)
 def test_public_aliases_are_exported(name: str) -> None:
     assert name in hercpysert.__all__
     assert getattr(hercpysert, name) is getattr(typedefs, name)

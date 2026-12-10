@@ -26,6 +26,7 @@ from hercpysert import (
     Key,
     LogicalOr,
     Record,
+    Review,
     Rounded,
     Trimmed,
     UpdateResult,
@@ -302,6 +303,45 @@ APPLY_CASES: list[ApplyCase] = [
         [{"number": 1, "nickname": None, "name": ""}],
         UpdateResult(),
         {(1,): {"nickname": "A", "name": "Ann"}},
+    ),
+    # Review keeps the stored value and reports a differing incoming one
+    (
+        "review-reports-and-keeps-stored",
+        Member,
+        {"field_settings": {"name": FieldSettings(Review())}},
+        [ANN],
+        [{"number": 1, "name": "Annie", "visits": 3}],
+        UpdateResult(
+            changes=[((1,), "visits", 2, 3)], conflicts=[((1,), "name", "Ann", "Annie")]
+        ),
+        {(1,): {"name": "Ann", "visits": 3}},
+    ),
+    (
+        "review-agreement-is-not-a-conflict",
+        Member,
+        {"field_settings": {"nickname": FieldSettings(Review(), CaseInsensitive())}},
+        [ANN],
+        [{"number": 1, "nickname": "a"}],
+        UpdateResult(),
+        {(1,): {"nickname": "A"}},
+    ),
+    (
+        "review-fills-stored-null",
+        Member,
+        {"field_settings": {"nickname": FieldSettings(Review())}},
+        [{**ANN, "nickname": None}],
+        [{"number": 1, "nickname": "B"}],
+        UpdateResult(changes=[((1,), "nickname", None, "B")]),
+        {(1,): {"nickname": "B"}},
+    ),
+    (
+        "review-new-row-has-no-conflict",
+        Member,
+        {"field_settings": {"name": FieldSettings(Review())}},
+        [],
+        [{"number": 2, "name": "Bo"}],
+        UpdateResult(added=[(2,)]),
+        {(2,): {"name": "Bo"}},
     ),
     (
         "comparer-sees-merged-value",

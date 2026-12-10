@@ -14,6 +14,7 @@ from hercpysert import (
     Ignore,
     Inspector,
     Merger,
+    Review,
     Upsert,
 )
 
@@ -90,3 +91,35 @@ def test_compare_uses_the_fields_comparer() -> None:
     assert m.compare("nickname", "Ann") == m.compare("nickname", "ANN")
     assert m.compare("name", "Ann") != m.compare("name", "ANN")
     assert m.compare("nickname", None) is None
+
+
+CONFLICT_CASES: list[tuple[str, dict[str, FieldSettings], Any, Any, bool]] = [
+    # (id, settings for "nickname", older, newer, conflicts)
+    ("review-differs", {"nickname": FieldSettings(Review())}, "A", "B", True),
+    ("review-same", {"nickname": FieldSettings(Review())}, "A", "A", False),
+    ("review-blank-older", {"nickname": FieldSettings(Review())}, None, "B", False),
+    ("review-blank-newer", {"nickname": FieldSettings(Review())}, "A", "", False),
+    ("review-comparer-agrees",
+     {"nickname": FieldSettings(Review(), CaseInsensitive())}, "a", "A", False),
+    ("review-comparer-differs",
+     {"nickname": FieldSettings(Review(), CaseInsensitive())}, "a", "B", True),
+    ("ignore-never-conflicts", {"nickname": FieldSettings(Ignore())}, "A", "B", False),
+    ("overwrite-never-conflicts", {}, "A", "B", False),
+]
+
+
+@pytest.mark.parametrize(
+    ("settings", "older", "newer", "expected"),
+    [case[1:] for case in CONFLICT_CASES],
+    ids=[case[0] for case in CONFLICT_CASES],
+)
+def test_conflicts(
+    settings: dict[str, FieldSettings], older: Any, newer: Any, expected: bool
+) -> None:
+    assert merger(**settings).conflicts("nickname", older, newer) is expected
+
+
+def test_review_merges_like_ignore() -> None:
+    m = merger(nickname=FieldSettings(Review()))
+    assert m.merge("nickname", "A", "B") == "A"
+    assert m.merge("nickname", None, "B") == "B"

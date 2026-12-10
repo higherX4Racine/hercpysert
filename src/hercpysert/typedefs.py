@@ -14,5 +14,7 @@ type Combiner = Callable[[Any, Any], Any]
 r"""Merges an older and a newer value of one field: ``(old, new) -> combined``."""
 type Comparer = Callable[[Any], Any]
 r"""Puts a value into the form it is compared in: ``value -> comparable``."""
+type Conflict = tuple[Key, str, Any, Any]
+r"""A disagreement a Review field reported: ``(key, field, kept, reported)``."""
 type NullPattern = tuple[bool, ...]
 r"""Which of a key's fields are NULL."""

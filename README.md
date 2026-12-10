@@ -37,7 +37,8 @@ mapping.
    bulk-updates the fields whose merged values changed. A `NULL` in a nullable
    key field matches a stored `NULL`.
 5. **`Updater`** runs the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
-   listing the keys added, the fields changed and the records rejected.
+   listing the keys added, the fields changed, the records rejected and the
+   conflicts found in `Review` fields.
 
 Nothing is committed: the caller owns the transaction.
 
@@ -47,7 +48,8 @@ Each field can have a `FieldSettings` with two parts:
 
 * a **combiner**, an `(old, new) -> value` function that merges a field's
   values: `Overwrite` (the default: the newer value wins), `Ignore` (the first
-  value wins), `Add`, `LogicalOr`, `Greatest`, `Least` and `Concatenate`;
+  value wins), `Review`, `Add`, `LogicalOr`, `Greatest`, `Least` and
+  `Concatenate`;
 * a **comparer**, a `value -> comparable` function that decides when two
   values are the same: `Exact` (the default), `CaseInsensitive`, `Trimmed`,
   `Rounded` and `UtcNaive`.
@@ -59,7 +61,17 @@ Because the stored row is merged like the oldest record, loading several files
 one run at a time gives the same rows as loading them all in one run. The one
 exception is loading the same record twice: `Overwrite`, `Ignore`,
 `LogicalOr`, `Greatest` and `Least` give the same result, but `Add` and
-`Concatenate` count the record again. Settings are
+`Concatenate` count the record again.
+
+### Conflicts for review
+
+Some disagreements should be settled by a person, not by a rule. Give such a
+field `FieldSettings(combiner=Review())`. Like `Ignore`, `Review` keeps the
+older value: the first record's within a batch, and the stored value against
+the database. Unlike `Ignore`, each newer value that differs under the field's
+comparer is listed in `UpdateResult.conflicts` as `(key, field, kept,
+reported)`, with conflicts within the batch before conflicts with stored rows.
+A blank value never conflicts, so `Review` still fills a field that was empty. Settings are
 checked against the model when the Consolidator and Upsert are built, so a
 misspelled field, a combiner on a key field, or a comparer that doesn't fit a
 column's type fails before any data is read.

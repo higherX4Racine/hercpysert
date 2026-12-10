@@ -12,7 +12,7 @@
 .. autoclass:: hercpysert.UpdateResult
 
 .. autoclass:: hercpysert.Merger
-   :members: merge, compare
+   :members: merge, conflicts, compare
 ```
 
 ## Model Introspection
@@ -36,6 +36,8 @@
 .. autoclass:: hercpysert.Overwrite
 
 .. autoclass:: hercpysert.Ignore
+
+.. autoclass:: hercpysert.Review
 
 .. autoclass:: hercpysert.Add
 
@@ -92,4 +94,9 @@
    :canonical: collections.abc.Callable[[typing.Any], typing.Any]
 
    Puts a value into the form it is compared in: ``value -> comparable``.
+
+.. py:type:: hercpysert.Conflict
+   :canonical: tuple[hercpysert.Key, str, typing.Any, typing.Any]
+
+   A disagreement a Review field reported: ``(key, field, kept, reported)``.
 ```

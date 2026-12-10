@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .combiners import Review
 from .field_settings import FieldSettings, resolve_field_settings
 from .inspector import Inspector
 from .text import is_blank
@@ -56,6 +57,18 @@ class Merger:
         if is_blank(older):
             return newer
         return self.field_settings[field].combiner(older, newer)
+
+    def conflicts(self, field: str, older: Any, newer: Any) -> bool:
+        r"""Whether merging ``newer`` into ``older`` is a conflict to report.
+
+        It is when ``field``'s combiner is :class:`~hercpysert.Review` and
+        both values are non-blank and differ under the field's comparer.
+        """
+        if not isinstance(self.field_settings[field].combiner, Review):
+            return False
+        if is_blank(older) or is_blank(newer):
+            return False
+        return self.compare(field, older) != self.compare(field, newer)
 
     def compare(self, field: str, value: Any) -> Any:
         r"""``value`` in the form that ``field``'s comparer gives it.
