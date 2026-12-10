@@ -3,11 +3,9 @@ r"""Consolidate records from several sources into one record per key."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from typing import Any
 
-from .field_settings import FieldSettings
-from .inspector import Inspector
 from .merger import Merger
 from .text import clean, is_blank
 from .typedefs import Key, Record
@@ -35,14 +33,6 @@ class Consolidator(Merger):
     field_settings: dict[str, FieldSettings]
         Settings for every key field and unconstrained field of the model.
     """
-
-    def __init__(
-        self,
-        inspector: Inspector,
-        field_settings: Mapping[str, FieldSettings] | None = None,
-    ) -> None:
-        super().__init__(inspector, field_settings)
-        self._nullable_key_fields = frozenset(inspector.nullable_unique_fields)
 
     def consolidate(
         self, records: Iterable[Record]
@@ -97,7 +87,7 @@ class Consolidator(Merger):
         for f in self.inspector.key_fields:
             value = clean(row.get(f))
             if is_blank(value):
-                if f not in self._nullable_key_fields:
+                if f not in self.inspector.nullable_key_fields:
                     return None
                 value = None
             key.append(value)

@@ -28,12 +28,11 @@ from .helpers.db import Coach, Enrollment, Label, Member, Person, Rating, Tag
 
 
 class InspectorFields(NamedTuple):
-    r"""Inspector's attributes, in the order the dataclass declares them."""
+    r"""Inspector's attributes and its discriminator property."""
 
     primary_keys: FieldNames
-    unique_fields: FieldNames | None
-    nullable_unique_fields: FieldNames
     key_fields: FieldNames
+    nullable_key_fields: frozenset[str]
     discriminator: str | None
     unconstrained_fields: FieldNames
     required_fields: FieldNames
@@ -109,12 +108,12 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
     (
         "Tag-primary-key-only",
         Tag,
-        InspectorFields(("id",), None, (), ("id",), None, ("label",), ()),
+        InspectorFields(("id",), ("id",), frozenset(), None, ("label",), ()),
     ),
     (
         "Label",
         Label,
-        InspectorFields(("id",), ("code",), (), ("code",), None, ("title",), ()),
+        InspectorFields(("id",), ("code",), frozenset(), None, ("title",), ()),
     ),
     # name is NOT NULL with no default; visits and active have defaults
     (
@@ -123,8 +122,7 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
         InspectorFields(
             ("id",),
             ("number",),
-            (),
-            ("number",),
+            frozenset(),
             None,
             ("name", "nickname", "visits", "active"),
             ("name",),
@@ -136,8 +134,7 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
         InspectorFields(
             ("id",),
             ("member_id", "start", "end"),
-            ("end",),
-            ("member_id", "start", "end"),
+            frozenset({"end"}),
             None,
             ("note",),
             (),
@@ -148,9 +145,8 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
         Rating,
         InspectorFields(
             ("member_id", "tag_id"),
-            None,
-            (),
             ("member_id", "tag_id"),
+            frozenset(),
             None,
             ("score",),
             ("score",),
@@ -160,7 +156,12 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
         "Person-inheritance-root",
         Person,
         InspectorFields(
-            ("id",), None, (), ("id",), "type", ("family_name", "given_name"), ("family_name",)
+            ("id",),
+            ("id",),
+            frozenset(),
+            "type",
+            ("family_name", "given_name"),
+            ("family_name",),
         ),
     ),
     # person.id and coach.id collapse to one "id"
@@ -170,8 +171,7 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
         InspectorFields(
             ("id",),
             ("badge",),
-            (),
-            ("badge",),
+            frozenset(),
             "type",
             ("family_name", "given_name", "certified"),
             ("family_name", "certified"),
@@ -182,14 +182,19 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
     (
         "skipped-constraints",
         ProbeSkippedConstraints,
-        InspectorFields(("id",), ("code",), (), ("code",), None, ("name",), ("name",)),
+        InspectorFields(("id",), ("code",), frozenset(), None, ("name",), ("name",)),
     ),
     # The hidden property for an expression discriminator is excluded
     (
         "expression-discriminator",
         ProbeExpressionDiscriminator,
         InspectorFields(
-            ("id",), None, (), ("id",), "_sa_polymorphic_on", ("kind", "name"), ("kind", "name")
+            ("id",),
+            ("id",),
+            frozenset(),
+            "_sa_polymorphic_on",
+            ("kind", "name"),
+            ("kind", "name"),
         ),
     ),
     # A TableClause has no constraints, and its columns aren't Column objects,
@@ -197,7 +202,7 @@ CASES: list[tuple[str, Any, InspectorFields]] = [
     (
         "lightweight-table",
         cast(Any, ProbeLightweight),
-        InspectorFields(("id",), None, (), ("id",), None, (), ()),
+        InspectorFields(("id",), ("id",), frozenset(), None, (), ()),
     ),
 ]
 

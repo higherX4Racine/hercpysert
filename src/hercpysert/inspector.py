@@ -27,17 +27,15 @@ class Inspector:
         The ORM-mapped class being inspected
     primary_keys: FieldNames
         The name(s) of a model's primary key column(s).
-    unique_fields: FieldNames | None
-        The names of any fields that participate in a model's uniqueness constraint.
-    nullable_unique_fields: FieldNames
-        Unique fields whose columns allow NULL; if a NULL is there then it is a key value.
     key_fields: FieldNames
-        The fields that identify a record:
-        unique_fields if the model has a uniqueness constraint, otherwise primary_keys.
-    discriminator: str | None
-        The field that records a polymorphic model's subclass, if it has one.
+        The fields that identify a record: those of the model's uniqueness
+        constraint if it has one, otherwise its primary key(s).
+    nullable_key_fields: frozenset[str]
+        Key fields whose columns allow NULL; a NULL there is a key value.
+        Only fields of a uniqueness constraint can be nullable.
     unconstrained_fields: FieldNames
-        Fields that are neither primary keys nor in the uniqueness constraint
+        Fields that are neither primary keys nor key fields, nor the
+        polymorphic discriminator.
     required_fields: FieldNames
         Unconstrained fields a new row must supply: NOT NULL with no default.
 
@@ -45,22 +43,25 @@ class Inspector:
 
     model: type[DeclarativeBase]
     primary_keys: FieldNames = field(init=False)
-    unique_fields: FieldNames | None = field(init=False)
-    nullable_unique_fields: FieldNames = field(init=False)
     key_fields: FieldNames = field(init=False)
-    discriminator: str | None = field(init=False)
+    nullable_key_fields: frozenset[str] = field(init=False)
     unconstrained_fields: FieldNames = field(init=False)
     required_fields: FieldNames = field(init=False)
 
     def __post_init__(self):
         self._mapper: Mapper[DeclarativeBase] = inspect(self.model)
         self.primary_keys = self.find_primary_keys()
-        self.unique_fields = self.find_unique_fields()
-        self.nullable_unique_fields = self.find_nullable_unique_fields()
-        self.key_fields = self.unique_fields or self.primary_keys
-        self.discriminator = self.find_discriminator()
+        self.key_fields = self.find_unique_fields() or self.primary_keys
+        self.nullable_key_fields = self.find_nullable_key_fields()
         self.unconstrained_fields = self.find_unconstrained_fields()
         self.required_fields = self.find_required_fields()
+
+    @property
+    def discriminator(self) -> str | None:
+        r"""The field that records a polymorphic model's subclass, if it has one."""
+        if self._mapper.polymorphic_on is None:
+            return None
+        return self._prop_key(self._mapper.polymorphic_on)
 
     def _prop_key(self, column: ColumnElement[Any]) -> str | None:
         try:
@@ -77,7 +78,10 @@ class Inspector:
         return tuple(dict.fromkeys(self._prop_keys(self._mapper.primary_key)))
 
     def find_unique_fields(self) -> FieldNames | None:
-        r"""Identify fields that participate in a model's uniqueness constraint."""
+        r"""The fields of the model's uniqueness constraint, if it has one.
+
+        Needs ``primary_keys``.
+        """
         pk = set(self.primary_keys)
         found: list[FieldNames] = []
         for table in self._mapper.tables:
@@ -104,23 +108,21 @@ class Inspector:
             )
         return found[0] if found else None
 
-    def find_nullable_unique_fields(self) -> FieldNames:
-        r"""Unique fields whose columns allow NULL."""
-        return tuple(
-            f
-            for f in self.unique_fields or ()
-            if self._mapper.column_attrs[f].columns[0].nullable
-        )
-
-    def find_discriminator(self) -> str | None:
-        r"""The field that records a polymorphic model's subclass, if any."""
-        if self._mapper.polymorphic_on is None:
-            return None
-        return self._prop_key(self._mapper.polymorphic_on)
+    def find_nullable_key_fields(self) -> frozenset[str]:
+        r"""Key fields whose columns allow NULL; needs ``key_fields``."""
+        nullable: set[str] = set()
+        for f in self.key_fields:
+            col = self._mapper.column_attrs[f].columns[0]
+            if isinstance(col, Column) and col.nullable:
+                nullable.add(f)
+        return frozenset(nullable)
 
     def find_unconstrained_fields(self) -> FieldNames:
-        r"""Other fields that are neither unique nor primary keys"""
-        skip = {*self.primary_keys, *(self.unique_fields or ()), self.discriminator}
+        r"""Fields that aren't primary keys, key fields or the discriminator.
+
+        Needs ``primary_keys`` and ``key_fields``.
+        """
+        skip = {*self.primary_keys, *self.key_fields, self.discriminator}
         return tuple(
             prop.key
             for prop in self._mapper.column_attrs
@@ -128,7 +130,10 @@ class Inspector:
         )
 
     def find_required_fields(self) -> FieldNames:
-        r"""Unconstrained fields that are NOT NULL and have no default."""
+        r"""Unconstrained fields that are NOT NULL and have no default.
+
+        Needs ``unconstrained_fields``.
+        """
         required: list[str] = []
         for f in self.unconstrained_fields:
             col = self._mapper.column_attrs[f].columns[0]
