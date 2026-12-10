@@ -6,14 +6,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from .combiners import Overwrite
 from .inspector import Inspector
 from .text import clean, is_blank
 from .typedefs import Combiner, FieldNames, Key, Record
 
-
-def replace(old: Any, new: Any) -> Any:
-    r"""Default combiner: the newer value wins."""
-    return new
+_OVERWRITE = Overwrite()
 
 
 class Consolidator:
@@ -26,7 +24,7 @@ class Consolidator:
     combiners: dict[str, Combiner] | None
         Maps target fields to ``(old, new) -> value`` functions. Entries for
         fields that aren't targets are dropped (listed in ``ignored``);
-        targets with no entry get ``replace``.
+        targets with no entry get :class:`Overwrite`.
 
     Attributes
     ----------
@@ -47,7 +45,7 @@ class Consolidator:
         given = dict(combiners or {})
         self.ignored: FieldNames = tuple(sorted(set(given) - set(targets)))
         self.combiners: dict[str, Combiner] = {
-            f: given.get(f, replace) for f in targets
+            f: given.get(f, _OVERWRITE) for f in targets
         }
 
     def consolidate(

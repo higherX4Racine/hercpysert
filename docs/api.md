@@ -21,7 +21,22 @@
 ## Combiners
 
 ```{eval-rst}
-.. autofunction:: hercpysert.replace
+.. automodule:: hercpysert.combiners
+   :no-members:
+
+.. autoclass:: hercpysert.Overwrite
+
+.. autoclass:: hercpysert.Ignore
+
+.. autoclass:: hercpysert.Add
+
+.. autoclass:: hercpysert.LogicalOr
+
+.. autoclass:: hercpysert.Greatest
+
+.. autoclass:: hercpysert.Least
+
+.. autoclass:: hercpysert.Concatenate
 ```
 
 ## Type Aliases

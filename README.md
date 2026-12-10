@@ -24,8 +24,9 @@ mapping.
 2. **`Consolidator`** walks records in the order you give them, oldest first,
    and folds them into one record per key. Blank values (`None` or `""`, after
    stripping whitespace) never overwrite anything. Each field merges with a
-   *combiner*, an `(old, new) -> value` function; the default, `replace`, keeps
-   the newer value.
+   *combiner*, an `(old, new) -> value` function; ready-made ones are
+   `Overwrite` (the default: the newer value wins), `Ignore` (the first value
+   wins), `Add`, `LogicalOr`, `Greatest`, `Least` and `Concatenate`.
 3. **`Upsert`** looks up the consolidated keys in the database, bulk-inserts the
    new ones (filling gaps from `defaults`) and bulk-updates fields whose values
    changed. A `NULL` in a nullable key field matches a stored `NULL`.
@@ -49,12 +50,10 @@ pip install git+https://github.com/higherX4Racine/hercpysert.git
 ## Quickstart
 
 ```python
-import operator
-
 from sqlalchemy import String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from hercpysert import Updater
+from hercpysert import LogicalOr, Updater
 
 
 class Base(DeclarativeBase):
@@ -75,7 +74,7 @@ Base.metadata.create_all(engine)
 
 updater = Updater.for_model(
     Student,
-    combiners={"english_learner": operator.or_},  # once true, stays true
+    combiners={"english_learner": LogicalOr()},  # once true, stays true
     defaults={"english_learner": False},
 )
 
@@ -102,5 +101,5 @@ print(result.rejected)
 ```
 
 Ann's two records were merged before anything reached the database: her newer
-name won, and `operator.or_` kept her `english_learner` flag `True`. Bo's blank
+name won, and `LogicalOr` kept her `english_learner` flag `True`. Bo's blank
 flag was skipped, so the default `False` filled it in.
