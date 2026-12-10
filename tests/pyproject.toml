@@ -1,0 +1,8 @@
+[tool.pylint."messages control"]
+disable = [
+    "unused-argument",             # Mocks, monkeypatches, and unused pytest fixtures
+    "redefined-outer-name",        # Pytest fixtures passed as test function parameters
+    "protected-access",            # Unit tests calling _private helper functions
+    "missing-function-docstring",
+    "missing-module-docstring",
+]
