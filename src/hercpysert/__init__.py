@@ -11,9 +11,11 @@ from .combiners import (
     LogicalOr,
     Overwrite,
 )
+from .comparers import CaseInsensitive, Exact, Rounded, Trimmed, UtcNaive
 from .consolidate import Consolidator
+from .field_settings import FieldSettings
 from .inspector import Inspector
-from .typedefs import Combiner, FieldNames, Key, Record
+from .typedefs import Combiner, Comparer, FieldNames, Key, Record
 from .update_result import UpdateResult
 from .updater import Updater
 from .upsert import Upsert
@@ -21,10 +23,14 @@ from .upsert import Upsert
 __all__ = [
     "__version__",
     "Add",
+    "CaseInsensitive",
     "Combiner",
+    "Comparer",
     "Concatenate",
     "Consolidator",
+    "Exact",
     "FieldNames",
+    "FieldSettings",
     "Greatest",
     "Ignore",
     "Inspector",
@@ -33,7 +39,10 @@ __all__ = [
     "LogicalOr",
     "Overwrite",
     "Record",
+    "Rounded",
+    "Trimmed",
     "UpdateResult",
     "Updater",
     "Upsert",
+    "UtcNaive",
 ]

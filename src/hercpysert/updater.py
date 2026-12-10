@@ -3,14 +3,15 @@ r"""Consolidate incoming records and write them to the database in one step."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from sqlalchemy.orm import DeclarativeBase, Session
 
 from .consolidate import Consolidator
+from .field_settings import FieldSettings
 from .inspector import Inspector
-from .typedefs import Combiner, Record
+from .typedefs import Record
 from .update_result import UpdateResult
 from .upsert import Upsert
 
@@ -41,20 +42,25 @@ class Updater:
                 f"Consolidator is for {consolidated.__name__} "
                 f"but Upsert is for {written.__name__}"
             )
+        if self.consolidator.field_settings != self.upsert.field_settings:
+            raise ValueError(
+                f"Consolidator and Upsert for {consolidated.__name__} "
+                "have different field settings"
+            )
 
     @classmethod
     def for_model(
         cls,
         model: type[DeclarativeBase],
-        combiners: dict[str, Combiner] | None = None,
+        field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
         chunk_size: int = 1000,
     ) -> Updater:
         r"""Build an Updater whose two halves share one Inspector of ``model``."""
         inspector = Inspector(model)
         return cls(
-            Consolidator(inspector, combiners),
-            Upsert(inspector, defaults, chunk_size),
+            Consolidator(inspector, field_settings),
+            Upsert(inspector, field_settings, defaults, chunk_size),
         )
 
     def run(self, session: Session, records: Iterable[Record]) -> UpdateResult:

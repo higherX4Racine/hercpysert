@@ -4,28 +4,51 @@ r"""Insert new records and merge changed fields into existing rows."""
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from itertools import batched
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, insert, select, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    Subquery,
+    and_,
+    insert,
+    literal,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.orm import Session
 
+from .field_settings import FieldSettings, resolve_field_settings
 from .inspector import Inspector
 from .typedefs import Key, NullPattern, Record
 from .update_result import UpdateResult
+
+MAX_KEYS_PER_LOOKUP = 500
+r"""SQLite's default limit on the SELECTs joined by one UNION ALL."""
+
+AMBIGUOUS_KEY = "key matches more than one existing row"
+SHARED_ROW = "matches the same stored row as another record"
 
 
 class Upsert:
     r"""Write a Consolidator's output to the database.
 
-    Each consolidated record is matched to a stored row by its key. A NULL in
-    a nullable unique field is part of the key and matches a NULL in the
-    database. New keys are bulk-inserted; changed fields of existing rows are
-    bulk-updated.
+    The database decides which stored row, if any, each consolidated record
+    belongs to: the keys are sent to it and joined to the model's table, so
+    its own collation and type rules do the matching. A NULL in a nullable
+    unique field is part of the key and matches a stored NULL. New keys are
+    bulk-inserted; changed fields of existing rows are bulk-updated.
 
     Parameters
     ----------
     inspector: Inspector
         Describes the model whose table(s) are written.
+    field_settings: Mapping[str, FieldSettings] | None
+        Settings for the model's fields. Upsert uses their comparers to decide
+        whether a stored value has changed. Pass the Consolidator's settings.
     defaults: Record | None
         Values for unconstrained fields of new rows that the records lack.
     chunk_size: int
@@ -35,17 +58,23 @@ class Upsert:
     ----------
     inspector: Inspector
         The inspector passed in.
+    field_settings: dict[str, FieldSettings]
+        Settings for every key field and unconstrained field of the model.
     defaults: Record
         The defaults passed in.
+    chunk_size: int
+        The chunk size passed in.
     """
 
     def __init__(
         self,
         inspector: Inspector,
+        field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
         chunk_size: int = 1000,
     ) -> None:
         self.inspector = inspector
+        self.field_settings = resolve_field_settings(inspector, field_settings)
         self.defaults: Record = dict(defaults or {})
         self.chunk_size = chunk_size
 
@@ -59,17 +88,18 @@ class Upsert:
         r"""Insert records whose keys are new; update fields that changed.
 
         ``consolidated`` is the first value returned by
-        ``Consolidator.consolidate``. Nothing is committed: that is up to the
-        caller.
+        ``Consolidator.consolidate``. A record is rejected if its key matches
+        several stored rows, or if it matches the same stored row as another
+        record. Nothing is committed: that is up to the caller.
         """
         result = UpdateResult()
-        existing, ambiguous = self._fetch_existing(session, consolidated)
+        existing, conflicts = self._fetch_existing(session, list(consolidated))
         new_rows: list[Record] = []
         update_rows: list[Record] = []
 
         for key, record in consolidated.items():
-            if key in ambiguous:
-                result.rejected.append((key, "key matches more than one existing row"))
+            if key in conflicts:
+                result.rejected.append((key, conflicts[key]))
                 continue
 
             current = existing.get(key)
@@ -84,7 +114,7 @@ class Upsert:
                 diff = {
                     f: record[f]
                     for f in self.inspector.unconstrained_fields
-                    if f in record and current[f] != record[f]
+                    if f in record and self._changed(f, current[f], record[f])
                 }
                 if diff:
                     result.changes.extend((key, f, current[f], v) for f, v in diff.items())
@@ -97,51 +127,104 @@ class Upsert:
             session.execute(update(self.inspector.model), update_rows)
         return result
 
-    def _fetch_existing(
-        self, session: Session, keys: Iterable[Key]
-    ) -> tuple[dict[Key, Record], set[Key]]:
-        r"""Load stored rows for ``keys``; also return keys matching several rows."""
-        inspector = self.inspector
-        names = dict.fromkeys(
-            (*inspector.primary_keys, *inspector.key_fields, *inspector.unconstrained_fields)
-        )
-        columns = [getattr(inspector.model, n) for n in names]
+    def _changed(self, field: str, stored: Any, incoming: Any) -> bool:
+        compare = self.field_settings[field].comparer
+        return compare(stored) != compare(incoming)
 
-        # NULL never matches IN, so query each pattern of NULL key fields separately
+    def _fetch_existing(
+        self, session: Session, keys: Sequence[Key]
+    ) -> tuple[dict[Key, Record], dict[Key, str]]:
+        r"""Stored rows by requested key, and the keys that must be rejected."""
+        # NULL never equals NULL, so each pattern of NULL key fields gets its own join
         by_pattern: dict[NullPattern, list[Key]] = defaultdict(list)
         for key in keys:
             by_pattern[tuple(v is None for v in key)].append(key)
 
-        found: dict[Key, Record] = {}
-        ambiguous: set[Key] = set()
+        matches: dict[Key, list[Record]] = defaultdict(list)
         for pattern, group in by_pattern.items():
-            for criteria in self._criteria(pattern, group):
-                for row in session.execute(select(*columns).where(criteria)):
-                    data = row._asdict()
-                    key = tuple(data[f] for f in inspector.key_fields)
-                    if key in found:
-                        ambiguous.add(key)
-                    found[key] = data
-        return found, ambiguous
+            value_fields = [f for f, null in zip(self.inspector.key_fields, pattern) if not null]
+            rows_per_lookup = max(
+                1, min(MAX_KEYS_PER_LOOKUP, self.chunk_size // (len(value_fields) + 1))
+            )
+            for chunk in batched(group, rows_per_lookup):
+                for index, row in self._lookup(session, value_fields, pattern, chunk):
+                    matches[chunk[index]].append(row)
 
-    def _criteria(
-        self, pattern: NullPattern, keys: list[Key]
-    ) -> Iterable[ColumnElement[bool]]:
-        r"""WHERE clauses that together select every key in ``keys``.
+        return self._sort_matches(matches)
 
-        A Consolidator never produces a key that is NULL in every field, so
-        ``value_cols`` always has at least one column.
+    def _lookup(
+        self,
+        session: Session,
+        value_fields: list[str],
+        pattern: NullPattern,
+        chunk: Sequence[Key],
+    ) -> Iterator[tuple[int, Record]]:
+        r"""Join one chunk of keys to the table; yield each match by key position."""
+        inspector = self.inspector
+        names = list(
+            dict.fromkeys(
+                (*inspector.primary_keys, *inspector.key_fields, *inspector.unconstrained_fields)
+            )
+        )
+        requested = self._key_table(value_fields, pattern, chunk)
+        query = select(requested.c.i, *(getattr(inspector.model, n) for n in names)).join_from(
+            requested, inspector.model, self._join_criteria(requested, value_fields, pattern)
+        )
+        for index, *values in session.execute(query):
+            yield index, dict(zip(names, values))
+
+    def _key_table(
+        self, value_fields: list[str], pattern: NullPattern, chunk: Sequence[Key]
+    ) -> Subquery:
+        r"""A derived table with one row per key: its position and its values.
+
+        Each value is bound with its column's type, so SQLAlchemy converts it
+        the way it converts that column's values. Values aren't CAST in SQL:
+        SQLite, for one, would turn a date into a number. Keys come back by
+        position, not by value, because the database may store a value
+        differently from how it was sent.
         """
+        model = self.inspector.model
+        rows = [
+            select(
+                literal(i, Integer).label("i"),
+                *(
+                    literal(v, getattr(model, f).type).label(f"k{n}")
+                    for n, (f, v) in enumerate(
+                        zip(value_fields, (v for v, null in zip(key, pattern) if not null))
+                    )
+                ),
+            )
+            for i, key in enumerate(chunk)
+        ]
+        table = rows[0] if len(rows) == 1 else union_all(*rows)
+        return table.subquery("requested")
+
+    def _join_criteria(
+        self, requested: Subquery, value_fields: list[str], pattern: NullPattern
+    ) -> ColumnElement[bool]:
         model, key_fields = self.inspector.model, self.inspector.key_fields
-        null_cols = [getattr(model, f) for f, null in zip(key_fields, pattern) if null]
-        value_cols = [getattr(model, f) for f, null in zip(key_fields, pattern) if not null]
-        is_null = [c.is_(None) for c in null_cols]
-        values = [tuple(v for v, null in zip(k, pattern) if not null) for k in keys]
-        size = max(1, self.chunk_size // len(value_cols))
-        for i in range(0, len(values), size):
-            chunk = values[i : i + size]
-            if len(value_cols) == 1:
-                match = value_cols[0].in_([v[0] for v in chunk])
-            else:
-                match = tuple_(*value_cols).in_(chunk)
-            yield and_(match, *is_null)
+        equal = [getattr(model, f) == requested.c[f"k{n}"] for n, f in enumerate(value_fields)]
+        is_null = [getattr(model, f).is_(None) for f, null in zip(key_fields, pattern) if null]
+        return and_(*equal, *is_null)
+
+    def _sort_matches(
+        self, matches: Mapping[Key, list[Record]]
+    ) -> tuple[dict[Key, Record], dict[Key, str]]:
+        r"""Keep keys with exactly one row to themselves; reject the others."""
+        primary_keys = self.inspector.primary_keys
+        conflicts: dict[Key, str] = {}
+        claimed: dict[tuple[Any, ...], list[Key]] = defaultdict(list)
+        for key, rows in matches.items():
+            if len(rows) > 1:
+                conflicts[key] = AMBIGUOUS_KEY
+            for row in rows:
+                claimed[tuple(row[p] for p in primary_keys)].append(key)
+
+        for keys in claimed.values():
+            if len(keys) > 1:
+                for key in keys:
+                    conflicts.setdefault(key, SHARED_ROW)
+
+        existing = {key: rows[0] for key, rows in matches.items() if key not in conflicts}
+        return existing, conflicts

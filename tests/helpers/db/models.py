@@ -9,6 +9,7 @@ tables in an in-memory SQLite database for Upsert and Updater tests.
 Model      Key fields                     Also covers
 ========== ============================== =====================================
 Tag        ``id`` (primary key only)      no unique constraint at all
+Label      ``code`` (one column)          a key that SQLite compares without case
 Member     ``number`` (one column)        required, defaulted, server-defaulted
                                           and nullable fields
 Enrollment ``member_id, start, end``      a nullable key field and a foreign key
@@ -42,6 +43,21 @@ class Tag(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     label: Mapped[str | None] = mapped_column(String(40))
+
+
+class Label(Base):
+    r"""Keyed by ``code``, which SQLite compares case-insensitively.
+
+    Other databases get a plain string column, whose collation is theirs.
+    """
+
+    __tablename__ = "label"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(
+        String(20).with_variant(String(20, collation="NOCASE"), "sqlite"), unique=True
+    )
+    title: Mapped[str | None] = mapped_column(String(80))
 
 
 class Member(Base):

@@ -34,6 +34,8 @@ class Inspector:
     key_fields: FieldNames
         The fields that identify a record:
         unique_fields if the model has a uniqueness constraint, otherwise primary_keys.
+    discriminator: str | None
+        The field that records a polymorphic model's subclass, if it has one.
     unconstrained_fields: FieldNames
         Fields that are neither primary keys nor in the uniqueness constraint
     required_fields: FieldNames
@@ -46,6 +48,7 @@ class Inspector:
     unique_fields: FieldNames | None = field(init=False)
     nullable_unique_fields: FieldNames = field(init=False)
     key_fields: FieldNames = field(init=False)
+    discriminator: str | None = field(init=False)
     unconstrained_fields: FieldNames = field(init=False)
     required_fields: FieldNames = field(init=False)
 
@@ -55,6 +58,7 @@ class Inspector:
         self.unique_fields = self.find_unique_fields()
         self.nullable_unique_fields = self.find_nullable_unique_fields()
         self.key_fields = self.unique_fields or self.primary_keys
+        self.discriminator = self.find_discriminator()
         self.unconstrained_fields = self.find_unconstrained_fields()
         self.required_fields = self.find_required_fields()
 
@@ -108,13 +112,15 @@ class Inspector:
             if self._mapper.column_attrs[f].columns[0].nullable
         )
 
+    def find_discriminator(self) -> str | None:
+        r"""The field that records a polymorphic model's subclass, if any."""
+        if self._mapper.polymorphic_on is None:
+            return None
+        return self._prop_key(self._mapper.polymorphic_on)
+
     def find_unconstrained_fields(self) -> FieldNames:
         r"""Other fields that are neither unique nor primary keys"""
-        skip = {*self.primary_keys, *(self.unique_fields or ())}
-        if self._mapper.polymorphic_on is not None:
-            poly_key = self._prop_key(self._mapper.polymorphic_on)
-            if poly_key is not None:  # pragma: no branch  (SQLAlchemy always maps the discriminator)
-                skip.add(poly_key)
+        skip = {*self.primary_keys, *(self.unique_fields or ()), self.discriminator}
         return tuple(
             prop.key
             for prop in self._mapper.column_attrs
@@ -134,3 +140,13 @@ class Inspector:
             ):
                 required.append(f)
         return tuple(required)
+
+    def python_type(self, name: str) -> type | None:
+        r"""The Python type of a field's column, or None if its type doesn't say.
+
+        SQLAlchemy reports ``object`` for column types such as ``JSON`` and
+        ``PickleType`` whose values could be anything; that says nothing, so
+        it becomes None.
+        """
+        python_type = self._mapper.column_attrs[name].columns[0].type.python_type
+        return None if python_type is object else python_type

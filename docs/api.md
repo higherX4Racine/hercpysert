@@ -18,6 +18,12 @@
 .. autoclass:: hercpysert.Inspector
 ```
 
+## Field Settings
+
+```{eval-rst}
+.. autoclass:: hercpysert.FieldSettings
+```
+
 ## Combiners
 
 ```{eval-rst}
@@ -37,6 +43,23 @@
 .. autoclass:: hercpysert.Least
 
 .. autoclass:: hercpysert.Concatenate
+```
+
+## Comparers
+
+```{eval-rst}
+.. automodule:: hercpysert.comparers
+   :no-members:
+
+.. autoclass:: hercpysert.Exact
+
+.. autoclass:: hercpysert.CaseInsensitive
+
+.. autoclass:: hercpysert.Trimmed
+
+.. autoclass:: hercpysert.Rounded
+
+.. autoclass:: hercpysert.UtcNaive
 ```
 
 ## Type Aliases
@@ -61,4 +84,9 @@
    :canonical: collections.abc.Callable[[typing.Any, typing.Any], typing.Any]
 
    Merges an older and a newer value of one field: ``(old, new) -> combined``.
+
+.. py:type:: hercpysert.Comparer
+   :canonical: collections.abc.Callable[[typing.Any], typing.Any]
+
+   Puts a value into the form it is compared in: ``value -> comparable``.
 ```

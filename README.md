@@ -23,17 +23,39 @@ mapping.
    and the fields a new row must supply.
 2. **`Consolidator`** walks records in the order you give them, oldest first,
    and folds them into one record per key. Blank values (`None` or `""`, after
-   stripping whitespace) never overwrite anything. Each field merges with a
-   *combiner*, an `(old, new) -> value` function; ready-made ones are
-   `Overwrite` (the default: the newer value wins), `Ignore` (the first value
-   wins), `Add`, `LogicalOr`, `Greatest`, `Least` and `Concatenate`.
-3. **`Upsert`** looks up the consolidated keys in the database, bulk-inserts the
-   new ones (filling gaps from `defaults`) and bulk-updates fields whose values
-   changed. A `NULL` in a nullable key field matches a stored `NULL`.
+   stripping whitespace) never overwrite anything.
+3. **`Upsert`** sends the consolidated keys to the database, which matches
+   them to stored rows by its own rules. It bulk-inserts the new ones (filling
+   gaps from `defaults`) and bulk-updates fields whose values changed. A `NULL`
+   in a nullable key field matches a stored `NULL`.
 4. **`Updater`** runs the two in sequence and returns an **`UpdateResult`**
    listing the keys added, the fields changed and the records rejected.
 
 Nothing is committed: the caller owns the transaction.
+
+### Field settings
+
+Each field can have a `FieldSettings` with two parts:
+
+* a **combiner**, an `(old, new) -> value` function that merges a field's
+  values: `Overwrite` (the default: the newer value wins), `Ignore` (the first
+  value wins), `Add`, `LogicalOr`, `Greatest`, `Least` and `Concatenate`;
+* a **comparer**, a `value -> comparable` function that decides when two
+  values are the same: `Exact` (the default), `CaseInsensitive`, `Trimmed`,
+  `Rounded` and `UtcNaive`.
+
+The Consolidator merges records whose keys compare the same, and Upsert only
+writes values that compare differently from what is stored. Settings are
+checked against the model when the Consolidator and Upsert are built, so a
+misspelled field, a combiner on a key field, or a comparer that doesn't fit a
+column's type fails before any data is read.
+
+**Write settings for the database you use.** Databases differ in how they
+compare and return values: a case-insensitive collation calls `'abc'` and
+`'ABC'` the same key, a `NUMERIC` column returns a `Decimal` for the `float`
+you stored, and SQLite drops time zones. Settings such as
+`FieldSettings(comparer=CaseInsensitive())` record those facts in your code,
+which also shows what to revisit when moving to another database.
 
 ---
 
@@ -53,7 +75,7 @@ pip install git+https://github.com/higherX4Racine/hercpysert.git
 from sqlalchemy import String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from hercpysert import LogicalOr, Updater
+from hercpysert import CaseInsensitive, FieldSettings, LogicalOr, Updater
 
 
 class Base(DeclarativeBase):
@@ -66,6 +88,7 @@ class Student(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     student_number: Mapped[int] = mapped_column(unique=True)
     name: Mapped[str] = mapped_column(String(80))
+    email: Mapped[str | None] = mapped_column(String(80))
     english_learner: Mapped[bool]
 
 
@@ -74,13 +97,18 @@ Base.metadata.create_all(engine)
 
 updater = Updater.for_model(
     Student,
-    combiners={"english_learner": LogicalOr()},  # once true, stays true
+    field_settings={
+        "english_learner": FieldSettings(combiner=LogicalOr()),  # once true, stays true
+        "email": FieldSettings(comparer=CaseInsensitive()),  # ignore changes of case
+    },
     defaults={"english_learner": False},
 )
 
-rows_2024 = [{"student_number": 7, "name": "Ann Smith", "english_learner": True}]
+rows_2024 = [
+    {"student_number": 7, "name": "Ann Smith", "email": "ann@example.org", "english_learner": True}
+]
 rows_2025 = [
-    {"student_number": 7, "name": "Ann Smith-Jones", "english_learner": False},
+    {"student_number": 7, "name": "Ann Smith-Jones", "email": "Ann@Example.org", "english_learner": False},
     {"student_number": 8, "name": "Bo Lee", "english_learner": ""},
     {"student_number": "", "name": "Nobody"},
 ]
@@ -91,6 +119,11 @@ with Session(engine) as session:
 
 print(result.added)
 print(result.rejected)
+
+with Session(engine) as session:
+    result = updater.run(session, rows_2025)
+
+print(result.changes)
 ```
 
 **Output:**
@@ -98,8 +131,13 @@ print(result.rejected)
 ```python
 [(7,), (8,)]
 [({'student_number': '', 'name': 'Nobody'}, 'no usable key')]
+[((7,), 'english_learner', True, False)]
 ```
 
 Ann's two records were merged before anything reached the database: her newer
 name won, and `LogicalOr` kept her `english_learner` flag `True`. Bo's blank
 flag was skipped, so the default `False` filled it in.
+
+Running the 2025 file again on its own changes Ann's flag, because
+`LogicalOr` only combines records within one run. Her email's new
+capitalization isn't a change: `CaseInsensitive` compares it as the same.
