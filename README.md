@@ -7,9 +7,12 @@
 
 **Consolidate row-like records from many sources and upsert them through the SQLAlchemy ORM.**
 
-`hercpysert` merges records that describe the same entity, such as one student
-appearing in several years of exports, into one record per key, then inserts the
-new ones and updates only the fields that changed. It works with any
+`hercpysert` reconciles a new batch of records with the rows already in a
+database. Records that describe the same entity, such as one student appearing
+in several years of exports, are merged by per-field rules, first with each
+other and then with the stored row, so a conflict inside the batch and a
+conflict with the database are settled the same way. New records are inserted
+and only the fields whose merged values changed are updated. It works with any
 SQLAlchemy 2 declarative model and learns everything it needs from the model's
 mapping.
 
@@ -21,14 +24,19 @@ mapping.
    constraint (at most one besides the primary key, of one or more columns),
    the nullable fields in that constraint, the remaining "unconstrained" fields,
    and the fields a new row must supply.
-2. **`Consolidator`** walks records in the order you give them, oldest first,
-   and folds them into one record per key. Blank values (`None` or `""`, after
-   stripping whitespace) never overwrite anything.
-3. **`Upsert`** sends the consolidated keys to the database, which matches
+2. **`Merger`** holds the per-field rules that the next two classes inherit:
+   `merge(field, older, newer)` combines two values, and `compare(field,
+   value)` decides whether two values are the same. A blank value (`None` or
+   `""`) never overwrites anything.
+3. **`Consolidator`** walks records in the order you give them, oldest first,
+   and merges them into one record per key, after stripping whitespace.
+4. **`Upsert`** sends the consolidated keys to the database, which matches
    them to stored rows by its own rules. It bulk-inserts the new ones (filling
-   gaps from `defaults`) and bulk-updates fields whose values changed. A `NULL`
-   in a nullable key field matches a stored `NULL`.
-4. **`Updater`** runs the two in sequence and returns an **`UpdateResult`**
+   gaps from `defaults`). For each existing row it merges the incoming values
+   into the stored ones, treating the stored row as the oldest record, and
+   bulk-updates the fields whose merged values changed. A `NULL` in a nullable
+   key field matches a stored `NULL`.
+5. **`Updater`** runs the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
    listing the keys added, the fields changed and the records rejected.
 
 Nothing is committed: the caller owns the transaction.
@@ -45,7 +53,13 @@ Each field can have a `FieldSettings` with two parts:
   `Rounded` and `UtcNaive`.
 
 The Consolidator merges records whose keys compare the same, and Upsert only
-writes values that compare differently from what is stored. Settings are
+writes merged values that compare differently from what is stored.
+
+Because the stored row is merged like the oldest record, loading several files
+one run at a time gives the same rows as loading them all in one run. The one
+exception is loading the same record twice: `Overwrite`, `Ignore`,
+`LogicalOr`, `Greatest` and `Least` give the same result, but `Add` and
+`Concatenate` count the record again. Settings are
 checked against the model when the Consolidator and Upsert are built, so a
 misspelled field, a combiner on a key field, or a comparer that doesn't fit a
 column's type fails before any data is read.
@@ -114,30 +128,28 @@ rows_2025 = [
 ]
 
 with Session(engine) as session:
-    result = updater.run(session, [*rows_2024, *rows_2025])
+    updater.run(session, rows_2024)
     session.commit()
-
-print(result.added)
-print(result.rejected)
 
 with Session(engine) as session:
     result = updater.run(session, rows_2025)
+    session.commit()
 
+print(result.added)
 print(result.changes)
+print(result.rejected)
 ```
 
 **Output:**
 
 ```python
-[(7,), (8,)]
+[(8,)]
+[((7,), 'name', 'Ann Smith', 'Ann Smith-Jones')]
 [({'student_number': '', 'name': 'Nobody'}, 'no usable key')]
-[((7,), 'english_learner', True, False)]
 ```
 
-Ann's two records were merged before anything reached the database: her newer
-name won, and `LogicalOr` kept her `english_learner` flag `True`. Bo's blank
-flag was skipped, so the default `False` filled it in.
-
-Running the 2025 file again on its own changes Ann's flag, because
-`LogicalOr` only combines records within one run. Her email's new
-capitalization isn't a change: `CaseInsensitive` compares it as the same.
+Ann's 2025 record was merged into her stored row by the same rules that would
+have merged it with her 2024 record if both files had been loaded in one run:
+her newer name won, and `LogicalOr` kept her `english_learner` flag `True`.
+Her email's new capitalization isn't a change: `CaseInsensitive` compares it
+as the same. Bo's blank flag was skipped, so the default `False` filled it in.

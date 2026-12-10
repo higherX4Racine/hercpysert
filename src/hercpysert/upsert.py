@@ -21,8 +21,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
-from .field_settings import FieldSettings, resolve_field_settings
+from .field_settings import FieldSettings
 from .inspector import Inspector
+from .merger import Merger
 from .typedefs import Key, NullPattern, Record
 from .update_result import UpdateResult
 
@@ -33,22 +34,29 @@ AMBIGUOUS_KEY = "key matches more than one existing row"
 SHARED_ROW = "matches the same stored row as another record"
 
 
-class Upsert:
-    r"""Write a Consolidator's output to the database.
+class Upsert(Merger):
+    r"""Merge a Consolidator's output into the database.
 
     The database decides which stored row, if any, each consolidated record
     belongs to: the keys are sent to it and joined to the model's table, so
     its own collation and type rules do the matching. A NULL in a nullable
     unique field is part of the key and matches a stored NULL. New keys are
-    bulk-inserted; changed fields of existing rows are bulk-updated.
+    bulk-inserted.
+
+    For an existing row, each field's stored value is treated as older than
+    the incoming one and the two are merged with :meth:`Merger.merge`, the
+    rule the Consolidator used. The result is written only if
+    :meth:`Merger.compare` says it differs from the stored value. Loading
+    several batches one run at a time therefore gives the same rows as
+    loading them in one run, as long as no record is loaded twice: ``Add``
+    and ``Concatenate`` would count it again.
 
     Parameters
     ----------
     inspector: Inspector
         Describes the model whose table(s) are written.
     field_settings: Mapping[str, FieldSettings] | None
-        Settings for the model's fields. Upsert uses their comparers to decide
-        whether a stored value has changed. Pass the Consolidator's settings.
+        Settings for the model's fields. Pass the Consolidator's settings.
     defaults: Record | None
         Values for unconstrained fields of new rows that the records lack.
     chunk_size: int
@@ -73,8 +81,7 @@ class Upsert:
         defaults: Record | None = None,
         chunk_size: int = 1000,
     ) -> None:
-        self.inspector = inspector
-        self.field_settings = resolve_field_settings(inspector, field_settings)
+        super().__init__(inspector, field_settings)
         self.defaults: Record = dict(defaults or {})
         self.chunk_size = chunk_size
 
@@ -85,7 +92,7 @@ class Upsert:
             )
 
     def apply(self, session: Session, consolidated: Mapping[Key, Record]) -> UpdateResult:
-        r"""Insert records whose keys are new; update fields that changed.
+        r"""Insert records whose keys are new; merge the rest into stored rows.
 
         ``consolidated`` is the first value returned by
         ``Consolidator.consolidate``. A record is rejected if its key matches
@@ -111,11 +118,7 @@ class Upsert:
                 new_rows.append(row)
                 result.added.append(key)
             else:
-                diff = {
-                    f: record[f]
-                    for f in self.inspector.unconstrained_fields
-                    if f in record and self._changed(f, current[f], record[f])
-                }
+                diff = self._merged_changes(current, record)
                 if diff:
                     result.changes.extend((key, f, current[f], v) for f, v in diff.items())
                     pk = {p: current[p] for p in self.inspector.primary_keys}
@@ -127,9 +130,16 @@ class Upsert:
             session.execute(update(self.inspector.model), update_rows)
         return result
 
-    def _changed(self, field: str, stored: Any, incoming: Any) -> bool:
-        compare = self.field_settings[field].comparer
-        return compare(stored) != compare(incoming)
+    def _merged_changes(self, stored: Record, incoming: Record) -> Record:
+        r"""The merged value of each field whose merge changed its stored value."""
+        changes: Record = {}
+        for field in self.inspector.unconstrained_fields:
+            if field not in incoming:
+                continue
+            merged = self.merge(field, stored[field], incoming[field])
+            if self.compare(field, merged) != self.compare(field, stored[field]):
+                changes[field] = merged
+        return changes
 
     def _fetch_existing(
         self, session: Session, keys: Sequence[Key]

@@ -15,6 +15,7 @@ from .comparers import CaseInsensitive, Exact, Rounded, Trimmed, UtcNaive
 from .consolidate import Consolidator
 from .field_settings import FieldSettings
 from .inspector import Inspector
+from .merger import Merger
 from .typedefs import Combiner, Comparer, FieldNames, Key, Record
 from .update_result import UpdateResult
 from .updater import Updater
@@ -37,6 +38,7 @@ __all__ = [
     "Key",
     "Least",
     "LogicalOr",
+    "Merger",
     "Overwrite",
     "Record",
     "Rounded",

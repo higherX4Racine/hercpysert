@@ -6,14 +6,18 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .field_settings import FieldSettings, resolve_field_settings
+from .field_settings import FieldSettings
 from .inspector import Inspector
+from .merger import Merger
 from .text import clean, is_blank
 from .typedefs import Key, Record
 
 
-class Consolidator:
+class Consolidator(Merger):
     r"""Fold records from several sources into one record per key.
+
+    Values are merged with the rules Consolidator inherits from
+    :class:`Merger`, the same rules Upsert uses to merge them into stored rows.
 
     Parameters
     ----------
@@ -37,8 +41,7 @@ class Consolidator:
         inspector: Inspector,
         field_settings: Mapping[str, FieldSettings] | None = None,
     ) -> None:
-        self.inspector = inspector
-        self.field_settings = resolve_field_settings(inspector, field_settings)
+        super().__init__(inspector, field_settings)
         self._nullable_key_fields = frozenset(inspector.nullable_unique_fields)
 
     def consolidate(
@@ -51,7 +54,7 @@ class Consolidator:
         with that key.
 
         Blank values are skipped. A field's first non-blank value is stored
-        as is; later values are merged in with that field's combiner, so
+        as is; later values are merged in with :meth:`Merger.merge`, so
         records should arrive oldest-first.
 
         Returns
@@ -79,8 +82,7 @@ class Consolidator:
                 value = clean(record.get(field))
                 if is_blank(value):
                     continue
-                combine = self.field_settings[field].combiner
-                target[field] = combine(target[field], value) if field in target else value
+                target[field] = self.merge(field, target.get(field), value)
 
         return {tuple(r[f] for f in key_fields): r for r in merged.values()}, rejected
 
@@ -103,7 +105,4 @@ class Consolidator:
 
     def compared_key(self, key: Key) -> Key:
         r"""``key`` with each value in the form its field's comparer gives it."""
-        return tuple(
-            self.field_settings[f].comparer(v)
-            for f, v in zip(self.inspector.key_fields, key)
-        )
+        return tuple(self.compare(f, v) for f, v in zip(self.inspector.key_fields, key))

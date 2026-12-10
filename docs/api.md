@@ -10,6 +10,9 @@
 .. autoclass:: hercpysert.Upsert
 
 .. autoclass:: hercpysert.UpdateResult
+
+.. autoclass:: hercpysert.Merger
+   :members: merge, compare
 ```
 
 ## Model Introspection

@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 from hercpysert import (
     Add,
     CaseInsensitive,
+    Concatenate,
     Consolidator,
     FieldSettings,
+    Ignore,
     Inspector,
     LogicalOr,
     UpdateResult,
@@ -133,8 +135,50 @@ def test_running_again_reports_only_changes(db_session: Session) -> None:
     updater = Updater.for_model(Member, {"visits": FieldSettings(Add())})
     updater.run(db_session, [{"number": 1, "name": "Ann", "visits": 2}])
     result = updater.run(db_session, [{"number": 1, "name": "Ann", "visits": 3}])
-    # Add combines within a run; across runs the newer total replaces the stored one
-    assert result == UpdateResult(changes=[((1,), "visits", 2, 3)])
+    assert result == UpdateResult(changes=[((1,), "visits", 2, 5)])
+
+
+SPLIT_SETTINGS = {
+    "name": FieldSettings(Ignore()),
+    "nickname": FieldSettings(Concatenate("; ")),
+    "visits": FieldSettings(Add()),
+    "active": FieldSettings(LogicalOr()),
+}
+SPLIT_FILES = [
+    [{"number": 1, "name": "Ann", "visits": 2, "active": True}],
+    [{"number": 1, "name": "Annie", "nickname": "A", "visits": 3, "active": False},
+     {"number": 2, "name": "Bo", "visits": 1, "active": False}],
+    [{"number": 1, "nickname": "Al", "visits": "", "active": ""},
+     {"number": 2, "name": "Bob", "visits": 4, "active": True}],
+]
+SPLIT_AFTER = {
+    (1,): {"name": "Ann", "nickname": "A; Al", "visits": 5, "active": True},
+    (2,): {"name": "Bo", "nickname": None, "visits": 5, "active": True},
+}
+
+
+def test_files_in_one_run(db_session: Session) -> None:
+    updater = Updater.for_model(Member, SPLIT_SETTINGS)
+    updater.run(db_session, [r for file in SPLIT_FILES for r in file])
+    assert_stored(db_session, Member, SPLIT_AFTER)
+
+
+def test_files_in_separate_runs_match_one_run(db_session: Session) -> None:
+    updater = Updater.for_model(Member, SPLIT_SETTINGS)
+    for file in SPLIT_FILES:
+        updater.run(db_session, file)
+    assert_stored(db_session, Member, SPLIT_AFTER)
+
+
+def test_reloading_a_file_counts_it_again_with_add(db_session: Session) -> None:
+    updater = Updater.for_model(
+        Member, {"visits": FieldSettings(Add()), "active": FieldSettings(LogicalOr())}
+    )
+    file = [{"number": 1, "name": "Ann", "visits": 2, "active": True}]
+    updater.run(db_session, file)
+    result = updater.run(db_session, file)
+    # LogicalOr gives the same row; Add counts the visits twice
+    assert result == UpdateResult(changes=[((1,), "visits", 2, 4)])
 
 
 def test_open_enrollment_matches_across_runs(db_session: Session) -> None:
