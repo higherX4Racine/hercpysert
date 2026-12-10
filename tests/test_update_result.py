@@ -8,11 +8,11 @@ from hercpysert import UpdateResult
 
 def test_defaults_are_empty() -> None:
     result = UpdateResult()
-    assert (result.added, result.changes, result.rejected) == ([], [], [])
+    assert (result.added, result.changes, result.rejected, result.conflicts) == ([], [], [], [])
 
 
 def test_field_order() -> None:
-    assert [f.name for f in fields(UpdateResult)] == ["added", "changes", "rejected"]
+    assert [f.name for f in fields(UpdateResult)] == ["added", "changes", "rejected", "conflicts"]
 
 
 def test_instances_do_not_share_lists() -> None:
@@ -52,5 +52,5 @@ def test_rejected_accepts_keys_and_records() -> None:
 
 def test_repr_names_the_fields() -> None:
     assert repr(UpdateResult(added=[(1,)])) == (
-        "UpdateResult(added=[(1,)], changes=[], rejected=[])"
+        "UpdateResult(added=[(1,)], changes=[], rejected=[], conflicts=[])"
     )

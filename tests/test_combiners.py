@@ -17,6 +17,7 @@ from hercpysert import (
     Least,
     LogicalOr,
     Overwrite,
+    Review,
 )
 
 EARLY = date(2023, 8, 28)
@@ -28,6 +29,8 @@ COMBINE_CASES: list[tuple[str, Combiner, Any, Any, Any]] = [
     ("overwrite-falsy-new", Overwrite(), True, False, False),
     ("ignore", Ignore(), "old", "new", "old"),
     ("ignore-falsy-old", Ignore(), 0, 5, 0),
+    ("review", Review(), "old", "new", "old"),
+    ("review-falsy-old", Review(), 0, 5, 0),
     ("add-ints", Add(), 2, 3, 5),
     ("add-floats", Add(), 0.5, 0.25, 0.75),
     ("add-decimals", Add(), Decimal("1.10"), Decimal("2.20"), Decimal("3.30")),
@@ -65,8 +68,8 @@ def test_combine(combiner: Combiner, old: Any, new: Any, expected: Any) -> None:
 
 @pytest.mark.parametrize(
     "combiner",
-    [Overwrite(), Ignore(), Greatest(), Least()],
-    ids=["overwrite", "ignore", "greatest", "least"],
+    [Overwrite(), Ignore(), Review(), Greatest(), Least()],
+    ids=["overwrite", "ignore", "review", "greatest", "least"],
 )
 def test_ties_return_an_equal_value(combiner: Combiner) -> None:
     assert combiner(EARLY, date(2023, 8, 28)) == EARLY
@@ -91,7 +94,7 @@ def test_mismatched_types_raise(combiner: Combiner, old: Any, new: Any) -> None:
 
 @pytest.mark.parametrize(
     "cls",
-    [Overwrite, Ignore, Add, LogicalOr, Greatest, Least, Concatenate],
+    [Overwrite, Ignore, Review, Add, LogicalOr, Greatest, Least, Concatenate],
 )
 def test_combiners_are_equal_and_hashable(cls: type[Any]) -> None:
     assert cls() == cls()

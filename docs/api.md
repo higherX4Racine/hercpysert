@@ -10,12 +10,21 @@
 .. autoclass:: hercpysert.Upsert
 
 .. autoclass:: hercpysert.UpdateResult
+
+.. autoclass:: hercpysert.Merger
+   :members: merge, conflicts, compare
 ```
 
 ## Model Introspection
 
 ```{eval-rst}
 .. autoclass:: hercpysert.Inspector
+```
+
+## Field Settings
+
+```{eval-rst}
+.. autoclass:: hercpysert.FieldSettings
 ```
 
 ## Combiners
@@ -28,6 +37,8 @@
 
 .. autoclass:: hercpysert.Ignore
 
+.. autoclass:: hercpysert.Review
+
 .. autoclass:: hercpysert.Add
 
 .. autoclass:: hercpysert.LogicalOr
@@ -37,6 +48,23 @@
 .. autoclass:: hercpysert.Least
 
 .. autoclass:: hercpysert.Concatenate
+```
+
+## Comparers
+
+```{eval-rst}
+.. automodule:: hercpysert.comparers
+   :no-members:
+
+.. autoclass:: hercpysert.Exact
+
+.. autoclass:: hercpysert.CaseInsensitive
+
+.. autoclass:: hercpysert.Trimmed
+
+.. autoclass:: hercpysert.Rounded
+
+.. autoclass:: hercpysert.UtcNaive
 ```
 
 ## Type Aliases
@@ -61,4 +89,14 @@
    :canonical: collections.abc.Callable[[typing.Any, typing.Any], typing.Any]
 
    Merges an older and a newer value of one field: ``(old, new) -> combined``.
+
+.. py:type:: hercpysert.Comparer
+   :canonical: collections.abc.Callable[[typing.Any], typing.Any]
+
+   Puts a value into the form it is compared in: ``value -> comparable``.
+
+.. py:type:: hercpysert.Conflict
+   :canonical: tuple[hercpysert.Key, str, typing.Any, typing.Any]
+
+   A disagreement a Review field reported: ``(key, field, kept, reported)``.
 ```

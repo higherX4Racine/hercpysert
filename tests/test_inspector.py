@@ -1,0 +1,238 @@
+## Copyright (C) 2026 by Higher Expectations for Racine County
+r"""Unit tests for hercpysert.inspector.Inspector; no database needed."""
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple, cast
+
+import pytest
+from sqlalchemy import (
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+    case,
+    column,
+    func,
+    literal_column,
+    table,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, registry
+
+from hercpysert import FieldNames, Inspector
+
+from .helpers.db import Coach, Enrollment, Label, Member, Person, Rating, Tag
+
+
+class InspectorFields(NamedTuple):
+    r"""Inspector's attributes and its discriminator property."""
+
+    primary_keys: FieldNames
+    key_fields: FieldNames
+    nullable_key_fields: frozenset[str]
+    discriminator: str | None
+    unconstrained_fields: FieldNames
+    required_fields: FieldNames
+
+
+# ---- test-only models for mappings the shared test schema doesn't use -----------
+
+
+class ProbeBase(DeclarativeBase):
+    r"""Its own MetaData keeps these tables out of the test database."""
+
+    metadata = MetaData()
+
+
+class ProbeSkippedConstraints(ProbeBase):
+    r"""One real unique constraint among several that Inspector must skip."""
+
+    __table__ = Table(
+        "probe_skipped_constraints",
+        ProbeBase.metadata,
+        Column("id", Integer, primary_key=True),
+        Column("code", String, nullable=False),
+        Column("name", String, nullable=False),
+        Column("hidden", String),
+        # the real one
+        UniqueConstraint("code", name="uq_code"),
+        # covers only the primary key
+        UniqueConstraint("id", name="uq_id"),
+        # repeats uq_code as an index
+        Index("ix_code", "code", unique=True),
+        # an expression, so no columns
+        Index("ix_lower_name", func.lower(literal_column("name")), unique=True),
+        # "hidden" isn't mapped, so the ORM can't match on this one
+        UniqueConstraint("code", "hidden", name="uq_code_hidden"),
+    )
+    __mapper_args__ = {"exclude_properties": ["hidden"]}
+
+
+class ProbeTwoUniqueConstraints(ProbeBase):
+    r"""Breaks the at-most-one-unique-constraint rule."""
+
+    __tablename__ = "probe_two_unique_constraints"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    a: Mapped[str] = mapped_column(unique=True)
+    b: Mapped[str] = mapped_column(unique=True)
+
+
+class ProbeExpressionDiscriminator(ProbeBase):
+    r"""polymorphic_on is an expression, which SQLAlchemy maps as a hidden property."""
+
+    __tablename__ = "probe_expression_discriminator"
+    __mapper_args__ = {
+        "polymorphic_on": case((literal_column("kind") == "a", "a"), else_="other"),
+        "polymorphic_identity": "other",
+    }
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    name: Mapped[str]
+
+
+class ProbeLightweight:
+    r"""Mapped onto a lightweight TableClause, which is not a Table."""
+
+
+_probe_light = table("probe_lightweight", column("id", Integer), column("value", String))
+registry().map_imperatively(ProbeLightweight, _probe_light, primary_key=[_probe_light.c.id])
+
+
+CASES: list[tuple[str, Any, InspectorFields]] = [
+    # (id, model, expected attributes)
+    (
+        "Tag-primary-key-only",
+        Tag,
+        InspectorFields(("id",), ("id",), frozenset(), None, ("label",), ()),
+    ),
+    (
+        "Label",
+        Label,
+        InspectorFields(("id",), ("code",), frozenset(), None, ("title",), ()),
+    ),
+    # name is NOT NULL with no default; visits and active have defaults
+    (
+        "Member-required-and-defaults",
+        Member,
+        InspectorFields(
+            ("id",),
+            ("number",),
+            frozenset(),
+            None,
+            ("name", "nickname", "visits", "active"),
+            ("name",),
+        ),
+    ),
+    (
+        "Enrollment-nullable-key-field",
+        Enrollment,
+        InspectorFields(
+            ("id",),
+            ("member_id", "start", "end"),
+            frozenset({"end"}),
+            None,
+            ("note",),
+            (),
+        ),
+    ),
+    (
+        "Rating-composite-primary-key",
+        Rating,
+        InspectorFields(
+            ("member_id", "tag_id"),
+            ("member_id", "tag_id"),
+            frozenset(),
+            None,
+            ("score",),
+            ("score",),
+        ),
+    ),
+    (
+        "Person-inheritance-root",
+        Person,
+        InspectorFields(
+            ("id",),
+            ("id",),
+            frozenset(),
+            "type",
+            ("family_name", "given_name"),
+            ("family_name",),
+        ),
+    ),
+    # person.id and coach.id collapse to one "id"
+    (
+        "Coach-inheritance-child",
+        Coach,
+        InspectorFields(
+            ("id",),
+            ("badge",),
+            frozenset(),
+            "type",
+            ("family_name", "given_name", "certified"),
+            ("family_name", "certified"),
+        ),
+    ),
+    # Constraints on the primary key only, duplicates, expressions and
+    # unmapped columns are skipped; the unmapped column isn't a field
+    (
+        "skipped-constraints",
+        ProbeSkippedConstraints,
+        InspectorFields(("id",), ("code",), frozenset(), None, ("name",), ("name",)),
+    ),
+    # The hidden property for an expression discriminator is excluded
+    (
+        "expression-discriminator",
+        ProbeExpressionDiscriminator,
+        InspectorFields(
+            ("id",),
+            ("id",),
+            frozenset(),
+            "_sa_polymorphic_on",
+            ("kind", "name"),
+            ("kind", "name"),
+        ),
+    ),
+    # A TableClause has no constraints, and its columns aren't Column objects,
+    # so nothing beyond the primary key is reported
+    (
+        "lightweight-table",
+        cast(Any, ProbeLightweight),
+        InspectorFields(("id",), ("id",), frozenset(), None, (), ()),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"), [row[1:] for row in CASES], ids=[row[0] for row in CASES]
+)
+def test_inspector(model: Any, expected: InspectorFields) -> None:
+    inspector = Inspector(model)
+    assert inspector.model is model
+    assert InspectorFields(*(getattr(inspector, f) for f in InspectorFields._fields)) == expected
+
+
+def test_more_than_one_unique_constraint_is_refused() -> None:
+    with pytest.raises(ValueError, match="ProbeTwoUniqueConstraints has 2 unique constraints"):
+        Inspector(ProbeTwoUniqueConstraints)
+
+
+PYTHON_TYPE_CASES: list[tuple[Any, str, type | None]] = [
+    (Member, "number", int),
+    (Member, "name", str),
+    (Member, "active", bool),
+    (Coach, "family_name", str),
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "expected"),
+    PYTHON_TYPE_CASES,
+    ids=[f"{m.__name__}.{f}" for m, f, _ in PYTHON_TYPE_CASES],
+)
+def test_python_type(model: Any, field: str, expected: type | None) -> None:
+    assert Inspector(model).python_type(field) is expected

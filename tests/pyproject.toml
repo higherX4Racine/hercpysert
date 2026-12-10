@@ -5,4 +5,7 @@ disable = [
     "protected-access",            # Unit tests calling _private helper functions
     "missing-function-docstring",
     "missing-module-docstring",
+    "too-few-public-methods",      # Test-only ORM models carry data, not behavior
+    "too-many-arguments",          # Parametrized tests take one argument per column
+    "too-many-positional-arguments",
 ]

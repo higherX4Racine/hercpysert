@@ -6,84 +6,83 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from .combiners import Overwrite
-from .inspector import Inspector
+from .merger import Merger
 from .text import clean, is_blank
-from .typedefs import Combiner, FieldNames, Key, Record
-
-_OVERWRITE = Overwrite()
+from .typedefs import Conflict, Key, Record
 
 
-class Consolidator:
+class Consolidator(Merger):
     r"""Fold records from several sources into one record per key.
+
+    Values are merged with the rules Consolidator inherits from
+    :class:`Merger`, the same rules Upsert uses to merge them into stored rows.
 
     Parameters
     ----------
     inspector: Inspector
         Describes the model whose records are consolidated.
-    combiners: dict[str, Combiner] | None
-        Maps target fields to ``(old, new) -> value`` functions. Entries for
-        fields that aren't targets are dropped (listed in ``ignored``);
-        targets with no entry get :class:`Overwrite`.
+    field_settings: Mapping[str, FieldSettings] | None
+        Settings for any of the model's key and unconstrained fields; the
+        rest get the default ``FieldSettings()``. Invalid settings raise
+        ``TypeError`` or ``ValueError`` here, before any record is read.
 
     Attributes
     ----------
     inspector: Inspector
         The inspector passed in.
-    combiners: dict[str, Combiner]
-        One combiner for every unconstrained field of the model.
-    ignored: FieldNames
-        Names given in ``combiners`` that aren't unconstrained fields.
+    field_settings: dict[str, FieldSettings]
+        Settings for every key field and unconstrained field of the model.
     """
-
-    def __init__(
-        self, inspector: Inspector, combiners: dict[str, Combiner] | None = None
-    ) -> None:
-        self.inspector = inspector
-        self._nullable_key_fields = frozenset(inspector.nullable_unique_fields)
-        targets = inspector.unconstrained_fields
-        given = dict(combiners or {})
-        self.ignored: FieldNames = tuple(sorted(set(given) - set(targets)))
-        self.combiners: dict[str, Combiner] = {
-            f: given.get(f, _OVERWRITE) for f in targets
-        }
 
     def consolidate(
         self, records: Iterable[Record]
-    ) -> tuple[dict[Key, Record], list[Record]]:
+    ) -> tuple[dict[Key, Record], list[Record], list[Conflict]]:
         r"""Merge records in the order received; one record per key.
 
+        Records whose keys are the same under their fields' comparers are
+        merged. The merged record keeps the key values of the first record
+        with that key.
+
         Blank values are skipped. A field's first non-blank value is stored
-        as is; later values are merged in with that field's combiner, so
+        as is; later values are merged in with :meth:`Merger.merge`, so
         records should arrive oldest-first.
 
         Returns
         -------
-        tuple[dict[Key, Record], list[Record]]
+        tuple[dict[Key, Record], list[Record], list[Conflict]]
             The merged records, each holding its key fields and consolidated
-            targets, and the records rejected because a key field was blank.
+            unconstrained fields; the records rejected because a key field
+            was blank; and the conflicts in Review fields, each keyed like
+            its merged record.
         """
-        merged: dict[Key, Record] = {}
+        key_fields = self.inspector.key_fields
+        merged: dict[Key, Record] = {}  # by compared key
         rejected: list[Record] = []
+        conflicts: list[Conflict] = []
         for record in records:
-
             key = self.key_for(record)
             if key is None:
                 rejected.append(record)
                 continue
 
-            target = merged.get(key)
+            compared = self.compared_key(key)
+            target = merged.get(compared)
             if target is None:
-                target = merged[key] = dict(zip(self.inspector.key_fields, key))
+                target = merged[compared] = dict(zip(key_fields, key))
 
-            for field, combine in self.combiners.items():
+            for field in self.inspector.unconstrained_fields:
                 value = clean(record.get(field))
                 if is_blank(value):
                     continue
-                target[field] = (
-                    combine(target[field], value) if field in target else value
-                )
-        return merged, rejected
+                older = target.get(field)
+                if self.conflicts(field, older, value):
+                    conflicts.append(
+                        (tuple(target[f] for f in key_fields), field, older, value)
+                    )
+                target[field] = self.merge(field, older, value)
+
+        consolidated = {tuple(r[f] for f in key_fields): r for r in merged.values()}
+        return consolidated, rejected, conflicts
 
     def key_for(self, row: Record) -> Key | None:
         r"""The row's key as a tuple, or None if it can't identify a record.
@@ -96,8 +95,12 @@ class Consolidator:
         for f in self.inspector.key_fields:
             value = clean(row.get(f))
             if is_blank(value):
-                if f not in self._nullable_key_fields:
+                if f not in self.inspector.nullable_key_fields:
                     return None
                 value = None
             key.append(value)
         return None if all(v is None for v in key) else tuple(key)
+
+    def compared_key(self, key: Key) -> Key:
+        r"""``key`` with each value in the form its field's comparer gives it."""
+        return tuple(self.compare(f, v) for f, v in zip(self.inspector.key_fields, key))
