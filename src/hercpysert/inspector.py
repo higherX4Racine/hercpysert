@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import Column, ColumnElement, Table, UniqueConstraint, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapper
+from sqlalchemy.types import TypeEngine
 from sqlalchemy.orm.exc import UnmappedColumnError
 
 from .typedefs import FieldNames
@@ -62,6 +63,25 @@ class Inspector:
         if self._mapper.polymorphic_on is None:
             return None
         return self._prop_key(self._mapper.polymorphic_on)
+
+    @property
+    def carried_keys(self) -> FieldNames:
+        r"""Primary keys that aren't key fields.
+
+        Records may supply them: a new row keeps the supplied value, and a
+        stored row's value never changes.
+        """
+        return tuple(p for p in self.primary_keys if p not in self.key_fields)
+
+    @property
+    def primary_key_columns(self) -> tuple[ColumnElement[Any], ...]:
+        r"""The columns of the model's primary key, in ``primary_keys`` order.
+
+        In joined inheritance they are the root table's columns, which every
+        subclass shares, so they show whether any row of the hierarchy holds
+        a given key.
+        """
+        return tuple(self._mapper.primary_key)
 
     def _prop_key(self, column: ColumnElement[Any]) -> str | None:
         try:
@@ -146,6 +166,10 @@ class Inspector:
                 required.append(f)
         return tuple(required)
 
+    def column_type(self, name: str) -> TypeEngine[Any]:
+        r"""The SQL type of a field's column, for binding values the way the column does."""
+        return self._mapper.column_attrs[name].columns[0].type
+
     def python_type(self, name: str) -> type | None:
         r"""The Python type of a field's column, or None if its type doesn't say.
 
@@ -153,5 +177,5 @@ class Inspector:
         ``PickleType`` whose values could be anything; that says nothing, so
         it becomes None.
         """
-        python_type = self._mapper.column_attrs[name].columns[0].type.python_type
+        python_type = self.column_type(name).python_type
         return None if python_type is object else python_type

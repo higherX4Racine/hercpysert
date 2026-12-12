@@ -32,7 +32,13 @@ from hercpysert import (
     UpdateResult,
     Upsert,
 )
-from hercpysert.upsert import AMBIGUOUS_KEY, MAX_KEYS_PER_LOOKUP, SHARED_ROW
+from hercpysert.upsert import (
+    AMBIGUOUS_KEY,
+    MAX_KEYS_PER_LOOKUP,
+    SHARED_PRIMARY_KEY,
+    SHARED_ROW,
+    TAKEN_PRIMARY_KEY,
+)
 
 from .helpers.db import (
     Coach,
@@ -517,3 +523,84 @@ def test_ambiguous_key_is_rejected_and_others_still_apply(
         rejected=[((member_id, START, None), AMBIGUOUS_KEY)],
     )
     assert count_rows(db_session, Enrollment) == 3
+
+
+# ---- carried primary keys -------------------------------------------------------
+
+
+def member_ids(session: Session) -> dict[int, int]:
+    r"""Each stored Member's id, by number."""
+    return dict(session.execute(select(Member.number, Member.id)).all())
+
+
+def test_new_row_keeps_its_supplied_primary_key(db_session: Session) -> None:
+    result = apply(
+        db_session, Member, [{"number": 1, "id": 101, "name": "Ann"}, {"number": 2, "name": "Bo"}]
+    )
+    assert result == UpdateResult(added=[(1,), (2,)])
+    ids = member_ids(db_session)
+    assert ids[1] == 101
+    assert ids[2] not in (None, 101)
+
+
+def test_stored_primary_key_never_changes(db_session: Session) -> None:
+    db_session.execute(insert(Member), [{"id": 101, "number": 1, "name": "Ann"}])
+    result = apply(db_session, Member, [{"number": 1, "id": 102, "name": "Annie"}])
+    assert result == UpdateResult(
+        changes=[((1,), "name", "Ann", "Annie")], conflicts=[((1,), "id", 101, 102)]
+    )
+    assert member_ids(db_session) == {1: 101}
+
+
+def test_matching_primary_key_is_neither_a_change_nor_a_conflict(db_session: Session) -> None:
+    db_session.execute(insert(Member), [{"id": 101, "number": 1, "name": "Ann"}])
+    assert apply(db_session, Member, [{"number": 1, "id": 101, "name": "Ann"}]) == UpdateResult()
+
+
+def test_new_row_with_a_taken_primary_key_is_rejected(db_session: Session) -> None:
+    db_session.execute(insert(Member), [{"id": 101, "number": 1, "name": "Ann"}])
+    result = apply(
+        db_session,
+        Member,
+        [{"number": 2, "id": 101, "name": "Bo"}, {"number": 3, "id": 103, "name": "Cy"}],
+    )
+    assert result == UpdateResult(added=[(3,)], rejected=[((2,), TAKEN_PRIMARY_KEY)])
+    assert member_ids(db_session) == {1: 101, 3: 103}
+
+
+def test_new_rows_sharing_a_primary_key_are_rejected(db_session: Session) -> None:
+    result = apply(
+        db_session,
+        Member,
+        [
+            {"number": 1, "id": 7, "name": "Ann"},
+            {"number": 2, "id": 7, "name": "Bo"},
+            {"number": 3, "id": 8, "name": "Cy"},
+        ],
+    )
+    assert result == UpdateResult(
+        added=[(3,)], rejected=[((1,), SHARED_PRIMARY_KEY), ((2,), SHARED_PRIMARY_KEY)]
+    )
+    assert member_ids(db_session) == {3: 8}
+
+
+def test_primary_key_lookups_are_chunked(db_session: Session) -> None:
+    db_session.execute(insert(Member), [{"id": 102, "number": 9, "name": "Zed"}])
+    records = [{"number": n, "id": 100 + n, "name": f"M{n}"} for n in (1, 2, 3)]
+    result = apply(db_session, Member, records, chunk_size=2)
+    assert result == UpdateResult(added=[(1,), (3,)], rejected=[((2,), TAKEN_PRIMARY_KEY)])
+
+
+def test_new_coach_keeps_its_supplied_id_in_both_tables(db_session: Session) -> None:
+    apply(db_session, Coach, [{"badge": "A1", "id": 50, "family_name": "Ng", "certified": True}])
+    assert tuple(db_session.execute(select(Person.id, Person.type)).one()) == (50, "coach")
+    assert db_session.scalars(select(Coach.id)).one() == 50
+
+
+def test_id_held_by_another_kind_of_person_is_taken(db_session: Session) -> None:
+    db_session.execute(insert(Person), [{"id": 50, "type": "person", "family_name": "Lee"}])
+    result = apply(
+        db_session, Coach, [{"badge": "A1", "id": 50, "family_name": "Ng", "certified": True}]
+    )
+    assert result == UpdateResult(rejected=[(("A1",), TAKEN_PRIMARY_KEY)])
+    assert count_rows(db_session, Coach) == 0

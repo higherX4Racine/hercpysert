@@ -123,3 +123,25 @@ def test_review_merges_like_ignore() -> None:
     m = merger(nickname=FieldSettings(Review()))
     assert m.merge("nickname", "A", "B") == "A"
     assert m.merge("nickname", None, "B") == "B"
+
+
+# ---- carried primary keys -----------------------------------------------------------
+
+
+def test_carried_key_keeps_its_first_value() -> None:
+    assert merger().merge("id", 101, 102) == 101
+
+
+def test_carried_key_takes_a_value_when_it_has_none() -> None:
+    assert merger().merge("id", None, 102) == 102
+
+
+def test_carried_key_reports_only_a_differing_value() -> None:
+    m = merger()
+    assert m.conflicts("id", 101, 102)
+    assert not m.conflicts("id", 101, 101)
+    assert not m.conflicts("id", None, 102)
+
+
+def test_carried_key_is_not_among_the_field_settings() -> None:
+    assert "id" not in merger().field_settings

@@ -173,11 +173,11 @@ CONSOLIDATE_CASES: list[ConsolidateCase] = [
         [],
     ),
     (
-        "unknown-and-unsettable-fields-dropped",
+        "carried-id-kept-discriminator-and-unknown-fields-dropped",
         Coach,
         {},
         [{"badge": "A1", "id": 99, "type": "coach", "shoe_size": 9, "certified": True}],
-        {("A1",): {"badge": "A1", "certified": True}},
+        {("A1",): {"badge": "A1", "id": 99, "certified": True}},
         [],
     ),
     (
@@ -354,3 +354,24 @@ def test_review_conflicts_use_the_merged_records_key() -> None:
     )
     assert list(merged) == [(1,)]
     assert conflicts == [((1,), "name", "Ann", "Bo")]
+
+
+# ---- carried primary keys -------------------------------------------------------
+
+
+def test_carried_key_keeps_the_first_value_and_reports_the_others() -> None:
+    merged, rejected, conflicts = consolidator(Member).consolidate(
+        [
+            {"number": 1, "id": 101, "name": "Ann"},
+            {"number": 1, "id": "", "name": "Ann"},
+            {"number": 1, "id": 102, "name": "Annie"},
+            {"number": 2, "name": "Bo"},
+            {"number": 2, "id": 202},
+        ]
+    )
+    assert merged == {
+        (1,): {"number": 1, "id": 101, "name": "Annie"},
+        (2,): {"number": 2, "id": 202, "name": "Bo"},
+    }
+    assert not rejected
+    assert conflicts == [((1,), "id", 101, 102)]
