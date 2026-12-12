@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from .field_settings import FieldSettings
 from .inspector import Inspector
 from .merger import Merger
+from .text import is_blank
 from .typedefs import Key, NullPattern, Record
 from .update_result import UpdateResult
 
@@ -32,6 +33,8 @@ r"""SQLite's default limit on the SELECTs joined by one UNION ALL."""
 
 AMBIGUOUS_KEY = "key matches more than one existing row"
 SHARED_ROW = "matches the same stored row as another record"
+TAKEN_PRIMARY_KEY = "primary key belongs to another stored row"
+SHARED_PRIMARY_KEY = "primary key is shared with another new record"
 
 
 class Upsert(Merger):
@@ -50,6 +53,14 @@ class Upsert(Merger):
     several batches one run at a time therefore gives the same rows as
     loading them in one run, as long as no record is loaded twice: ``Add``
     and ``Concatenate`` would count it again.
+
+    A carried primary key (see :attr:`Inspector.carried_keys`) that a record
+    supplies is inserted with a new row. It is never written to a stored row:
+    a differing value is reported as a conflict instead. A new row is
+    rejected if its supplied primary key belongs to a stored row, or to
+    another new row. On databases with sequences, such as PostgreSQL,
+    inserting supplied keys doesn't advance the sequence, so rows inserted
+    later without a key may be given one that is already taken.
 
     Parameters
     ----------
@@ -96,12 +107,13 @@ class Upsert(Merger):
 
         ``consolidated`` is the first value returned by
         ``Consolidator.consolidate``. A record is rejected if its key matches
-        several stored rows, or if it matches the same stored row as another
-        record. Nothing is committed: that is up to the caller.
+        several stored rows, if it matches the same stored row as another
+        record, or if it is new and its supplied primary key is taken.
+        Nothing is committed: that is up to the caller.
         """
         result = UpdateResult()
         existing, conflicts = self._fetch_existing(session, list(consolidated))
-        new_rows: list[Record] = []
+        new_rows: list[tuple[Key, Record]] = []
         update_rows: list[Record] = []
 
         for key, record in consolidated.items():
@@ -115,8 +127,7 @@ class Upsert(Merger):
                 if missing := [f for f in self.inspector.required_fields if f not in row]:
                     result.rejected.append((key, f"new row missing {missing}"))
                     continue
-                new_rows.append(row)
-                result.added.append(key)
+                new_rows.append((key, row))
             else:
                 diff = self._merged_changes(key, current, record, result)
                 if diff:
@@ -124,8 +135,10 @@ class Upsert(Merger):
                     pk = {p: current[p] for p in self.inspector.primary_keys}
                     update_rows.append({**pk, **diff})
 
+        new_rows = self._free_primary_keys(session, new_rows, result)
+        result.added.extend(key for key, _ in new_rows)
         if new_rows:
-            session.execute(insert(self.inspector.model), new_rows)
+            session.execute(insert(self.inspector.model), [row for _, row in new_rows])
         if update_rows:
             session.execute(update(self.inspector.model), update_rows)
         return result
@@ -135,8 +148,13 @@ class Upsert(Merger):
     ) -> Record:
         r"""The merged value of each field whose merge changed its stored value.
 
-        Conflicts in Review fields are added to ``result``.
+        Conflicts in Review fields and carried primary keys are added to
+        ``result``. Carried primary keys are never changed.
         """
+        for field in self.inspector.carried_keys:
+            if field in incoming and self.conflicts(field, stored[field], incoming[field]):
+                result.conflicts.append((key, field, stored[field], incoming[field]))
+
         changes: Record = {}
         for field in self.inspector.unconstrained_fields:
             if field not in incoming:
@@ -147,6 +165,51 @@ class Upsert(Merger):
             if self.compare(field, merged) != self.compare(field, stored[field]):
                 changes[field] = merged
         return changes
+
+    def _free_primary_keys(
+        self, session: Session, candidates: list[tuple[Key, Record]], result: UpdateResult
+    ) -> list[tuple[Key, Record]]:
+        r"""The new rows whose supplied primary keys are free; the rest are rejected.
+
+        Rows that don't supply every primary key are left to the database.
+        """
+        primary_keys = self.inspector.primary_keys
+        by_value: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+        for index, (_, row) in enumerate(candidates):
+            value = tuple(row.get(p) for p in primary_keys)
+            if self.inspector.carried_keys and not any(is_blank(v) for v in value):
+                by_value[value].append(index)
+
+        reasons: dict[int, str] = {}
+        for indexes in by_value.values():
+            if len(indexes) > 1:
+                reasons.update(dict.fromkeys(indexes, SHARED_PRIMARY_KEY))
+        for value in self._stored_primary_keys(session, list(by_value)):
+            for index in by_value[value]:
+                reasons.setdefault(index, TAKEN_PRIMARY_KEY)
+
+        result.rejected.extend((candidates[i][0], reasons[i]) for i in sorted(reasons))
+        return [c for i, c in enumerate(candidates) if i not in reasons]
+
+    def _stored_primary_keys(
+        self, session: Session, values: Sequence[tuple[Any, ...]]
+    ) -> Iterator[tuple[Any, ...]]:
+        r"""Those of ``values`` that some stored row already has as its primary key.
+
+        The lookup uses :attr:`Inspector.primary_key_columns`, which belong to
+        the root table in joined inheritance, so a key held by a row of another
+        subclass counts as taken.
+        """
+        fields = list(self.inspector.primary_keys)
+        columns = self.inspector.primary_key_columns
+        pattern = (False,) * len(fields)
+        per_lookup = max(1, min(MAX_KEYS_PER_LOOKUP, self.chunk_size // (len(fields) + 1)))
+        for chunk in batched(values, per_lookup):
+            requested = self._key_table(fields, pattern, chunk)
+            criteria = and_(*(c == requested.c[f"k{n}"] for n, c in enumerate(columns)))
+            query = select(requested.c.i).join_from(requested, columns[0].table, criteria)
+            for (index,) in session.execute(query):
+                yield chunk[index]
 
     def _fetch_existing(
         self, session: Session, keys: Sequence[Key]
@@ -201,12 +264,11 @@ class Upsert(Merger):
         position, not by value, because the database may store a value
         differently from how it was sent.
         """
-        model = self.inspector.model
         rows = [
             select(
                 literal(i, Integer).label("i"),
                 *(
-                    literal(v, getattr(model, f).type).label(f"k{n}")
+                    literal(v, self.inspector.column_type(f)).label(f"k{n}")
                     for n, (f, v) in enumerate(
                         zip(value_fields, (v for v, null in zip(key, pattern) if not null))
                     )

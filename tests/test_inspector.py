@@ -236,3 +236,52 @@ PYTHON_TYPE_CASES: list[tuple[Any, str, type | None]] = [
 )
 def test_python_type(model: Any, field: str, expected: type | None) -> None:
     assert Inspector(model).python_type(field) is expected
+
+
+CARRIED_KEY_CASES: list[tuple[Any, tuple[str, ...]]] = [
+    (Tag, ()),
+    (Label, ("id",)),
+    (Member, ("id",)),
+    (Enrollment, ("id",)),
+    (Rating, ()),
+    (Person, ()),
+    (Coach, ("id",)),
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"), CARRIED_KEY_CASES, ids=[m.__name__ for m, _ in CARRIED_KEY_CASES]
+)
+def test_carried_keys_are_primary_keys_that_are_not_the_key(
+    model: Any, expected: tuple[str, ...]
+) -> None:
+    assert Inspector(model).carried_keys == expected
+
+
+PRIMARY_KEY_COLUMN_CASES: list[tuple[Any, list[str]]] = [
+    (Member, ["member.id"]),
+    (Rating, ["rating.member_id", "rating.tag_id"]),
+    # joined inheritance: the root table's column, shared by every subclass
+    (Coach, ["person.id"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    PRIMARY_KEY_COLUMN_CASES,
+    ids=[m.__name__ for m, _ in PRIMARY_KEY_COLUMN_CASES],
+)
+def test_primary_key_columns(model: Any, expected: list[str]) -> None:
+    inspector = Inspector(model)
+    columns = inspector.primary_key_columns
+    assert [str(c) for c in columns] == expected
+    assert len(columns) == len(inspector.primary_keys)
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "expected"),
+    [(Member, "number", Integer), (Label, "code", String), (Coach, "badge", String)],
+    ids=["Member.number", "Label.code", "Coach.badge"],
+)
+def test_column_type(model: Any, field: str, expected: type) -> None:
+    assert isinstance(Inspector(model).column_type(field), expected)

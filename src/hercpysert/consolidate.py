@@ -50,12 +50,14 @@ class Consolidator(Merger):
         Returns
         -------
         tuple[dict[Key, Record], list[Record], list[Conflict]]
-            The merged records, each holding its key fields and consolidated
+            The merged records, each holding its key fields, any carried
+            primary keys the records supplied, and its consolidated
             unconstrained fields; the records rejected because a key field
-            was blank; and the conflicts in Review fields, each keyed like
-            its merged record.
+            was blank; and the conflicts in Review fields and carried
+            primary keys, each keyed like its merged record.
         """
         key_fields = self.inspector.key_fields
+        fields = (*self.inspector.carried_keys, *self.inspector.unconstrained_fields)
         merged: dict[Key, Record] = {}  # by compared key
         rejected: list[Record] = []
         conflicts: list[Conflict] = []
@@ -70,7 +72,7 @@ class Consolidator(Merger):
             if target is None:
                 target = merged[compared] = dict(zip(key_fields, key))
 
-            for field in self.inspector.unconstrained_fields:
+            for field in fields:
                 value = clean(record.get(field))
                 if is_blank(value):
                     continue

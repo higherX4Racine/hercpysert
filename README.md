@@ -36,6 +36,12 @@ mapping.
    into the stored ones, treating the stored row as the oldest record, and
    bulk-updates the fields whose merged values changed. A `NULL` in a nullable
    key field matches a stored `NULL`.
+
+   A primary key that isn't the key, such as a person ID from the source
+   system when a student number is the key, is **carried**: a new row keeps
+   the supplied value, a stored row's value never changes, and a differing
+   value is reported as a conflict, the way `Review` reports one. A new row
+   is rejected if its supplied primary key already belongs to another row.
 5. **`Updater`** runs the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
    listing the keys added, the fields changed, the records rejected and the
    conflicts found in `Review` fields.

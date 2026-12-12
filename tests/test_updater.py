@@ -11,6 +11,7 @@ from datetime import date
 from unittest.mock import create_autospec
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hercpysert import (
@@ -222,3 +223,31 @@ def test_review_reports_conflicts_within_the_batch_and_with_stored_rows(
         ],
     )
     assert_stored(db_session, Member, {(1,): {"name": "Ann"}, (2,): {"name": "Bo"}})
+
+
+# ---- carried primary keys -------------------------------------------------------
+
+ID_FILES = [
+    [{"number": 1, "id": 101, "name": "Ann"}, {"number": 1, "id": 111, "name": "Ann"}],
+    [{"number": 1, "id": 121, "name": "Ann"}, {"number": 2, "id": 102, "name": "Bo"}],
+]
+
+
+def stored_ids(session: Session) -> dict[int, int]:
+    return dict(session.execute(select(Member.number, Member.id)).all())
+
+
+def test_supplied_ids_are_kept_across_runs(db_session: Session) -> None:
+    updater = Updater.for_model(Member)
+    first, second = (updater.run(db_session, rows) for rows in ID_FILES)
+    assert first == UpdateResult(added=[(1,)], conflicts=[((1,), "id", 101, 111)])
+    assert second == UpdateResult(added=[(2,)], conflicts=[((1,), "id", 101, 121)])
+    assert stored_ids(db_session) == {1: 101, 2: 102}
+
+
+def test_supplied_ids_in_one_run_match_separate_runs(db_session: Session) -> None:
+    result = Updater.for_model(Member).run(db_session, [r for rows in ID_FILES for r in rows])
+    assert result == UpdateResult(
+        added=[(1,), (2,)], conflicts=[((1,), "id", 101, 111), ((1,), "id", 101, 121)]
+    )
+    assert stored_ids(db_session) == {1: 101, 2: 102}
