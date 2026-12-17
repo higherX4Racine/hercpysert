@@ -7,12 +7,41 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import Column, ColumnElement, Table, UniqueConstraint, inspect
+from sqlalchemy import Column, ColumnElement, ForeignKeyConstraint, Table, UniqueConstraint, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapper
 from sqlalchemy.types import TypeEngine
 from sqlalchemy.orm.exc import UnmappedColumnError
 
-from .typedefs import FieldNames
+from .typedefs import FieldNames, Key
+
+
+@dataclass(frozen=True)
+class Reference:
+    r"""One foreign key of a model: the fields that hold it and what it points at.
+
+    Attributes
+    ----------
+    fields: FieldNames
+        The model's fields that make up the foreign key, in the constraint's order.
+    columns: tuple[Column, ...]
+        The stored columns the fields point at, in the same order.
+    target: str
+        The name of the model that owns ``columns``, or their table's name if
+        no model maps it; used in messages.
+    target_fields: FieldNames
+        The names of ``columns`` in ``target``; used in messages.
+    """
+
+    fields: FieldNames
+    columns: tuple[Column[Any], ...]
+    target: str
+    target_fields: FieldNames
+
+    def describe_missing(self, values: Key) -> str:
+        r"""Say that no stored row has ``values``, such as ``no Member with id 7``."""
+        if len(values) == 1:
+            return f"no {self.target} with {self.target_fields[0]} {values[0]!r}"
+        return f"no {self.target} with ({', '.join(self.target_fields)}) {values!r}"
 
 
 @dataclass
@@ -72,6 +101,11 @@ class Inspector:
         stored row's value never changes.
         """
         return tuple(p for p in self.primary_keys if p not in self.key_fields)
+
+    @property
+    def references(self) -> tuple[Reference, ...]:
+        r"""The model's foreign keys; see :meth:`find_references`."""
+        return self.find_references()
 
     @property
     def primary_key_columns(self) -> tuple[ColumnElement[Any], ...]:
@@ -165,6 +199,48 @@ class Inspector:
             ):
                 required.append(f)
         return tuple(required)
+
+    def find_references(self) -> tuple[Reference, ...]:
+        r"""The model's foreign keys whose columns are all mapped to fields.
+
+        A foreign key made of primary key columns that points into one of the
+        model's own tables is skipped: it is how joined inheritance links a
+        child row to its parent row, which is written along with it. A
+        self-reference on other columns, such as a ``manager_id``, is kept.
+        The references are sorted by their fields.
+        """
+        owners = {m.local_table: m for m in self._mapper.registry.mappers}
+        found: list[Reference] = []
+        for table in self._mapper.tables:
+            if not isinstance(table, Table):
+                continue
+            for constraint in table.foreign_key_constraints:
+                reference = self._reference(constraint, owners)
+                if reference is not None:
+                    found.append(reference)
+        return tuple(sorted(found, key=lambda r: r.fields))
+
+    def _reference(
+        self, constraint: ForeignKeyConstraint, owners: dict[Any, Mapper[Any]]
+    ) -> Reference | None:
+        local = [element.parent for element in constraint.elements]
+        targets = tuple(element.column for element in constraint.elements)
+        fields = tuple(self._prop_keys(local))
+        if len(fields) != len(local):
+            return None
+        target_table = targets[0].table
+        if all(c.primary_key for c in local) and target_table in self._mapper.tables:
+            return None
+        owner = owners.get(target_table)
+        if owner is None:
+            return Reference(fields, targets, target_table.name, tuple(c.name for c in targets))
+        names = []
+        for column in targets:
+            try:
+                names.append(owner.get_property_by_column(column).key)
+            except UnmappedColumnError:
+                names.append(column.name)
+        return Reference(fields, targets, owner.class_.__name__, tuple(names))
 
     def column_type(self, name: str) -> TypeEngine[Any]:
         r"""The SQL type of a field's column, for binding values the way the column does."""

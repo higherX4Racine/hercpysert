@@ -11,7 +11,7 @@ the fixtures.
 
 import os
 
-from .models import Base, Coach, Enrollment, Label, Member, Person, Rating, Tag
+from .models import Award, Base, Coach, Enrollment, Label, Member, Person, Rating, Tag
 from .rows import StatementLog, assert_stored, count_rows, keyed, stored
 from .seeds import add_member
 
@@ -21,6 +21,7 @@ else:
     from .sqlite import db_engine, db_session
 
 __all__ = [
+    "Award",
     "Base",
     "Coach",
     "Enrollment",

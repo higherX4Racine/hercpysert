@@ -8,6 +8,7 @@ from typing import Any, NamedTuple, cast
 import pytest
 from sqlalchemy import (
     Column,
+    ForeignKey,
     Index,
     Integer,
     MetaData,
@@ -22,9 +23,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, registry
 
-from hercpysert import FieldNames, Inspector
+from hercpysert import FieldNames, Inspector, Reference
 
-from .helpers.db import Coach, Enrollment, Label, Member, Person, Rating, Tag
+from .helpers.db import Award, Coach, Enrollment, Label, Member, Person, Rating, Tag
 
 
 class InspectorFields(NamedTuple):
@@ -101,6 +102,37 @@ class ProbeLightweight:
 
 _probe_light = table("probe_lightweight", column("id", Integer), column("value", String))
 registry().map_imperatively(ProbeLightweight, _probe_light, primary_key=[_probe_light.c.id])
+
+
+_probe_unmapped = Table(
+    "probe_unmapped", ProbeBase.metadata, Column("code", String, primary_key=True)
+)
+
+
+class ProbeHidden(ProbeBase):
+    r"""Its ``secret`` column isn't mapped to a field."""
+
+    __table__ = Table(
+        "probe_hidden",
+        ProbeBase.metadata,
+        Column("id", Integer, primary_key=True),
+        Column("secret", Integer, unique=True),
+    )
+    __mapper_args__ = {"exclude_properties": ["secret"]}
+
+
+class ProbeReferrer(ProbeBase):
+    r"""Points at an unmapped table, at an unmapped column, and from an unmapped column."""
+
+    __table__ = Table(
+        "probe_referrer",
+        ProbeBase.metadata,
+        Column("id", Integer, primary_key=True),
+        Column("code", String, ForeignKey("probe_unmapped.code")),
+        Column("secret", Integer, ForeignKey("probe_hidden.secret")),
+        Column("unseen_id", Integer, ForeignKey("probe_hidden.id")),
+    )
+    __mapper_args__ = {"exclude_properties": ["unseen_id"]}
 
 
 CASES: list[tuple[str, Any, InspectorFields]] = [
@@ -285,3 +317,77 @@ def test_primary_key_columns(model: Any, expected: list[str]) -> None:
 )
 def test_column_type(model: Any, field: str, expected: type) -> None:
     assert isinstance(Inspector(model).column_type(field), expected)
+
+
+# ---- references ------------------------------------------------------------------
+
+
+def described(model: Any) -> list[tuple[FieldNames, str, FieldNames, list[str]]]:
+    r"""Each reference's fields, target, target fields and target columns' tables."""
+    return [
+        (r.fields, r.target, r.target_fields, [f"{c.table.name}.{c.name}" for c in r.columns])
+        for r in Inspector(model).references
+    ]
+
+
+REFERENCE_CASES: list[tuple[str, Any, list[tuple[FieldNames, str, FieldNames, list[str]]]]] = [
+    ("no-foreign-keys", Member, []),
+    ("one", Enrollment, [(("member_id",), "Member", ("id",), ["member.id"])]),
+    (
+        "primary-keys-that-point-elsewhere",
+        Rating,
+        [
+            (("member_id",), "Member", ("id",), ["member.id"]),
+            (("tag_id",), "Tag", ("id",), ["tag.id"]),
+        ],
+    ),
+    # coach.id -> person.id links the child row to its parent row
+    ("inheritance-link-is-skipped", Coach, []),
+    (
+        "two-columns-and-self",
+        Award,
+        [
+            (("label_code",), "Label", ("code",), ["label.code"]),
+            (
+                ("member_id", "tag_id"),
+                "Rating",
+                ("member_id", "tag_id"),
+                ["rating.member_id", "rating.tag_id"],
+            ),
+            (("previous_id",), "Award", ("id",), ["award.id"]),
+        ],
+    ),
+    # an unmapped table is named by its table name, an unmapped target column
+    # by its column name, and a foreign key from an unmapped column is skipped
+    (
+        "unmapped-ends",
+        ProbeReferrer,
+        [
+            (("code",), "probe_unmapped", ("code",), ["probe_unmapped.code"]),
+            (("secret",), "ProbeHidden", ("secret",), ["probe_hidden.secret"]),
+        ],
+    ),
+    ("lightweight-table", cast(Any, ProbeLightweight), []),
+]
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [row[1:] for row in REFERENCE_CASES],
+    ids=[row[0] for row in REFERENCE_CASES],
+)
+def test_references(model: Any, expected: list[Any]) -> None:
+    assert described(model) == expected
+
+
+@pytest.mark.parametrize(
+    ("index", "values", "message"),
+    [
+        (2, (7,), "no Award with id 7"),
+        (0, ("abc",), "no Label with code 'abc'"),
+        (1, (1, 2), "no Rating with (member_id, tag_id) (1, 2)"),
+    ],
+)
+def test_describe_missing(index: int, values: tuple[Any, ...], message: str) -> None:
+    reference: Reference = Inspector(Award).references[index]
+    assert reference.describe_missing(values) == message

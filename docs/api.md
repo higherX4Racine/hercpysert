@@ -19,6 +19,14 @@
 
 ```{eval-rst}
 .. autoclass:: hercpysert.Inspector
+
+.. autoclass:: hercpysert.Reference
+```
+
+## Reference Checks
+
+```{eval-rst}
+.. autoclass:: hercpysert.ReferenceCheck
 ```
 
 ## Field Settings

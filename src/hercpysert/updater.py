@@ -58,12 +58,17 @@ class Updater:
         field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
         chunk_size: int = 1000,
+        check_references: bool = True,
     ) -> Updater:
-        r"""Build an Updater whose two halves share one Inspector of ``model``."""
+        r"""Build an Updater whose two halves share one Inspector of ``model``.
+
+        The arguments after ``model`` are passed on to the Consolidator and
+        the Upsert; see :class:`Upsert` for what each does.
+        """
         inspector = Inspector(model)
         return cls(
             Consolidator(inspector, field_settings),
-            Upsert(inspector, field_settings, defaults, chunk_size),
+            Upsert(inspector, field_settings, defaults, chunk_size, check_references),
         )
 
     @classmethod
@@ -79,7 +84,7 @@ class Updater:
         ``entry`` may have any of :meth:`for_model`'s settings: a
         ``"field_settings"`` mapping read by
         :func:`~hercpysert.field_settings.field_settings_from_dict`, a
-        ``"defaults"`` record and a ``"chunk_size"``::
+        ``"defaults"`` record, a ``"chunk_size"`` and ``"check_references"``::
 
             Updater.from_dict(Enrollment, {
                 "field_settings": {"end_date": {"combiner": "Greatest"}},
@@ -105,13 +110,21 @@ class Updater:
             If ``entry`` has an unknown key, or a setting is wrong for
             ``model``. The error's notes say where in ``entry`` it is.
         """
-        entry = check_entry("Updater settings", entry, "field_settings", "defaults", "chunk_size")
+        entry = check_entry(
+            "Updater settings",
+            entry,
+            "field_settings",
+            "defaults",
+            "chunk_size",
+            "check_references",
+        )
         settings = field_settings_from_dict(entry.get("field_settings", {}), combiners, comparers)
         return cls.for_model(
             model,
             settings or None,
             entry.get("defaults"),
             entry.get("chunk_size", 1000),
+            entry.get("check_references", True),
         )
 
     def run(self, session: Session, records: Iterable[Record]) -> UpdateResult:

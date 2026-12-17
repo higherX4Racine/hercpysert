@@ -23,7 +23,7 @@ mapping.
 1. **`Inspector`** reads a mapped class and finds its primary key, its unique
    constraint (at most one besides the primary key, of one or more columns),
    the nullable fields in that constraint, the remaining "unconstrained" fields,
-   and the fields a new row must supply.
+   the fields a new row must supply, and its foreign keys.
 2. **`Merger`** holds the per-field rules that the next two classes inherit:
    `merge(field, older, newer)` combines two values, and `compare(field,
    value)` decides whether two values are the same. A blank value (`None` or
@@ -42,6 +42,14 @@ mapping.
    the supplied value, a stored row's value never changes, and a differing
    value is reported as a conflict, the way `Review` reports one. A new row
    is rejected if its supplied primary key already belongs to another row.
+
+   Before writing anything, Upsert rejects each record whose foreign key
+   points at a row that isn't stored, with a reason such as `no Member with
+   id 7`, instead of letting the database refuse the whole batch. The
+   database decides what matches, a blank or partly blank foreign key isn't
+   checked, and a record can't refer to another record in the same batch, so
+   load the tables a model refers to first. Pass `check_references=False` to
+   skip the check.
 5. **`Updater`** runs the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
    listing the keys added, the fields changed, the records rejected and the
    conflicts found in `Review` fields.
