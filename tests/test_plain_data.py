@@ -20,7 +20,9 @@ def test_unknown_keys_are_listed_with_the_allowed_ones_sorted() -> None:
         check_entry("thing", {"d": 1, "a": 1, "c": 1}, "b", "a")
 
 
-@pytest.mark.parametrize(("entry", "name"), [("ab", "str"), ([("a", 1)], "list"), (None, "NoneType")])
+@pytest.mark.parametrize(
+    ("entry", "name"), [("ab", "str"), ([("a", 1)], "list"), (None, "NoneType")]
+)
 def test_a_non_mapping_is_refused(entry: Any, name: str) -> None:
     with pytest.raises(TypeError, match=f"^thing must be a mapping, not {name}$"):
         check_entry("thing", entry, "a")

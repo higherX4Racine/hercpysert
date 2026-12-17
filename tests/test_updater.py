@@ -115,7 +115,7 @@ def test_from_dict_with_nothing_is_for_model() -> None:
     updater = Updater.from_dict(Member, {})
     expected = Updater.for_model(Member)
     assert updater.upsert.field_settings == expected.upsert.field_settings
-    assert updater.upsert.defaults == {}
+    assert not updater.upsert.defaults
     assert updater.upsert.batching is None
 
 

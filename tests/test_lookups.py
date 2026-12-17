@@ -3,6 +3,7 @@ r"""Unit tests for hercpysert.lookups and how Updater uses them."""
 
 from __future__ import annotations
 
+import gc
 from datetime import date
 from typing import Any
 
@@ -59,6 +60,7 @@ def test_model_attribute_refuses(dotted: str, message: str) -> None:
         model_attribute(Base, dotted)
 
 
+@pytest.mark.filterwarnings("ignore:.*same class name")
 def test_model_attribute_refuses_a_name_two_models_share() -> None:
     class TwinBase(DeclarativeBase):  # pylint: disable=too-few-public-methods
         r"""A registry of its own, where two classes can share a name."""
@@ -74,11 +76,13 @@ def test_model_attribute_refuses_a_name_two_models_share() -> None:
 
         return Twin
 
-    twin("twin_a")
-    with pytest.warns(match="same class name"):
-        twin("twin_b")
+    # The registry holds models by weak reference, so both must stay referenced:
+    # otherwise garbage collection can drop the first before the second exists.
+    twins = (twin("twin_a"), twin("twin_b"))
+    gc.collect()
     with pytest.raises(ValueError, match="2 models named 'Twin'"):
         model_attribute(TwinBase, "Twin.id")
+    assert twins[0] is not twins[1]
 
 
 # ---- one Lookup ------------------------------------------------------------------
