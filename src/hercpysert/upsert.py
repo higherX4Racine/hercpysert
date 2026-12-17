@@ -8,28 +8,25 @@ from collections.abc import Iterator, Mapping, Sequence
 from itertools import batched
 from typing import Any
 
-from sqlalchemy import (
-    ColumnElement,
-    Integer,
-    Subquery,
-    and_,
-    insert,
-    literal,
-    select,
-    union_all,
-    update,
-)
+from sqlalchemy import ColumnElement, Subquery, and_, insert, select, update
 from sqlalchemy.orm import Session
 
 from .field_settings import FieldSettings
 from .inspector import Inspector
+from .key_table import Batching, numbered_keys
 from .merger import Merger
+from .references import ReferenceCheck
 from .text import is_blank
 from .typedefs import Key, NullPattern, Record
 from .update_result import UpdateResult
 
-MAX_KEYS_PER_LOOKUP = 500
-r"""SQLite's default limit on the SELECTs joined by one UNION ALL."""
+__all__ = [
+    "AMBIGUOUS_KEY",
+    "SHARED_PRIMARY_KEY",
+    "SHARED_ROW",
+    "TAKEN_PRIMARY_KEY",
+    "Upsert",
+]
 
 AMBIGUOUS_KEY = "key matches more than one existing row"
 SHARED_ROW = "matches the same stored row as another record"
@@ -46,6 +43,11 @@ class Upsert(Merger):
     unique field is part of the key and matches a stored NULL. New keys are
     bulk-inserted.
 
+    Upsert expects a Consolidator's output: it doesn't strip whitespace from
+    the values it is given, as the Consolidator does. Stored values are never
+    cleaned, but a stored ``""`` counts as blank, so any incoming value fills
+    it.
+
     For an existing row, each field's stored value is treated as older than
     the incoming one and the two are merged with :meth:`Merger.merge`, the
     rule the Consolidator used. The result is written only if
@@ -53,6 +55,11 @@ class Upsert(Merger):
     several batches one run at a time therefore gives the same rows as
     loading them in one run, as long as no record is loaded twice: ``Add``
     and ``Concatenate`` would count it again.
+
+    A record whose foreign key points at a row that isn't stored is rejected
+    before anything is written, with a reason such as ``no Member with id 7``
+    (see :class:`~hercpysert.references.ReferenceCheck`). Pass
+    ``check_references=False`` to leave that to the database instead.
 
     A carried primary key (see :attr:`Inspector.carried_keys`) that a record
     supplies is inserted with a new row. It is never written to a stored row:
@@ -70,8 +77,11 @@ class Upsert(Merger):
         Settings for the model's fields. Pass the Consolidator's settings.
     defaults: Record | None
         Values for unconstrained fields of new rows that the records lack.
-    chunk_size: int
-        Roughly how many bound parameters each lookup query uses.
+    batching: Batching | None
+        How big each lookup query may be; None to read the limits from the
+        database when the batch runs (see :meth:`Batching.from_database`).
+    check_references: bool
+        Whether to reject records whose foreign keys point at missing rows.
 
     Attributes
     ----------
@@ -81,8 +91,10 @@ class Upsert(Merger):
         Settings for every key field and unconstrained field of the model.
     defaults: Record
         The defaults passed in.
-    chunk_size: int
-        The chunk size passed in.
+    batching: Batching | None
+        The batching passed in.
+    reference_check: ReferenceCheck | None
+        Checks the model's foreign keys, or None if ``check_references`` is False.
     """
 
     def __init__(
@@ -90,11 +102,16 @@ class Upsert(Merger):
         inspector: Inspector,
         field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
-        chunk_size: int = 1000,
+        *,
+        batching: Batching | None = None,
+        check_references: bool = True,
     ) -> None:
         super().__init__(inspector, field_settings)
         self.defaults: Record = dict(defaults or {})
-        self.chunk_size = chunk_size
+        self.batching = batching
+        self.reference_check = (
+            ReferenceCheck(inspector.references, batching) if check_references else None
+        )
 
         if unknown := set(self.defaults) - set(inspector.unconstrained_fields):
             raise ValueError(
@@ -102,16 +119,25 @@ class Upsert(Merger):
                 f"{sorted(unknown)}"
             )
 
-    def apply(self, session: Session, consolidated: Mapping[Key, Record]) -> UpdateResult:
+    def apply(
+        self,
+        session: Session,
+        consolidated: Mapping[Key, Record],
+        result: UpdateResult | None = None,
+    ) -> UpdateResult:
         r"""Insert records whose keys are new; merge the rest into stored rows.
 
         ``consolidated`` is the first value returned by
-        ``Consolidator.consolidate``. A record is rejected if its key matches
-        several stored rows, if it matches the same stored row as another
-        record, or if it is new and its supplied primary key is taken.
-        Nothing is committed: that is up to the caller.
+        ``Consolidator.consolidate``. What the Upsert does is added to
+        ``result``, after anything already in it, and ``result`` is returned;
+        a new UpdateResult is made if none is given. A record is rejected if a foreign key
+        points at a row that isn't stored, if its key matches several stored
+        rows, if it matches the same stored row as another record, or if it is
+        new and its supplied primary key is taken. Nothing is committed: that
+        is up to the caller.
         """
-        result = UpdateResult()
+        result = UpdateResult() if result is None else result
+        consolidated = self._without_dangling_references(session, consolidated, result)
         existing, conflicts = self._fetch_existing(session, list(consolidated))
         new_rows: list[tuple[Key, Record]] = []
         update_rows: list[Record] = []
@@ -142,6 +168,16 @@ class Upsert(Merger):
         if update_rows:
             session.execute(update(self.inspector.model), update_rows)
         return result
+
+    def _without_dangling_references(
+        self, session: Session, consolidated: Mapping[Key, Record], result: UpdateResult
+    ) -> Mapping[Key, Record]:
+        r"""The records whose foreign keys all point at stored rows; the rest are rejected."""
+        if self.reference_check is None:
+            return consolidated
+        dangling = self.reference_check.problems(session, consolidated)
+        result.rejected.extend(dangling.items())
+        return {key: record for key, record in consolidated.items() if key not in dangling}
 
     def _merged_changes(
         self, key: Key, stored: Record, incoming: Record, result: UpdateResult
@@ -203,7 +239,7 @@ class Upsert(Merger):
         fields = list(self.inspector.primary_keys)
         columns = self.inspector.primary_key_columns
         pattern = (False,) * len(fields)
-        per_lookup = max(1, min(MAX_KEYS_PER_LOOKUP, self.chunk_size // (len(fields) + 1)))
+        per_lookup = Batching.resolve(self.batching, session).keys_per_query(len(fields))
         for chunk in batched(values, per_lookup):
             requested = self._key_table(fields, pattern, chunk)
             criteria = and_(*(c == requested.c[f"k{n}"] for n, c in enumerate(columns)))
@@ -220,12 +256,11 @@ class Upsert(Merger):
         for key in keys:
             by_pattern[tuple(v is None for v in key)].append(key)
 
+        batching = Batching.resolve(self.batching, session)
         matches: dict[Key, list[Record]] = defaultdict(list)
         for pattern, group in by_pattern.items():
             value_fields = [f for f, null in zip(self.inspector.key_fields, pattern) if not null]
-            rows_per_lookup = max(
-                1, min(MAX_KEYS_PER_LOOKUP, self.chunk_size // (len(value_fields) + 1))
-            )
+            rows_per_lookup = batching.keys_per_query(len(value_fields))
             for chunk in batched(group, rows_per_lookup):
                 for index, row in self._lookup(session, value_fields, pattern, chunk):
                     matches[chunk[index]].append(row)
@@ -256,28 +291,10 @@ class Upsert(Merger):
     def _key_table(
         self, value_fields: list[str], pattern: NullPattern, chunk: Sequence[Key]
     ) -> Subquery:
-        r"""A derived table with one row per key: its position and its values.
-
-        Each value is bound with its column's type, so SQLAlchemy converts it
-        the way it converts that column's values. Values aren't CAST in SQL:
-        SQLite, for one, would turn a date into a number. Keys come back by
-        position, not by value, because the database may store a value
-        differently from how it was sent.
-        """
-        rows = [
-            select(
-                literal(i, Integer).label("i"),
-                *(
-                    literal(v, self.inspector.column_type(f)).label(f"k{n}")
-                    for n, (f, v) in enumerate(
-                        zip(value_fields, (v for v, null in zip(key, pattern) if not null))
-                    )
-                ),
-            )
-            for i, key in enumerate(chunk)
-        ]
-        table = rows[0] if len(rows) == 1 else union_all(*rows)
-        return table.subquery("requested")
+        r"""The chunk's keys as :func:`~hercpysert.key_table.numbered_keys`, without NULL fields."""
+        types = [self.inspector.column_type(f) for f in value_fields]
+        values = [[v for v, null in zip(key, pattern) if not null] for key in chunk]
+        return numbered_keys(values, types)
 
     def _join_criteria(
         self, requested: Subquery, value_fields: list[str], pattern: NullPattern

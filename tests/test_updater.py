@@ -8,6 +8,7 @@ end-to-end tests run real ones against the test database.
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
@@ -16,6 +17,10 @@ from sqlalchemy.orm import Session
 
 from hercpysert import (
     Add,
+    Batching,
+    Lookup,
+    Lookups,
+    Record,
     CaseInsensitive,
     Concatenate,
     Consolidator,
@@ -36,12 +41,13 @@ from .helpers.db import Coach, Enrollment, Member, add_member, assert_stored, co
 
 def test_for_model_shares_one_inspector_and_settings() -> None:
     settings = {"visits": FieldSettings(Add())}
-    updater = Updater.for_model(Member, settings, {"visits": 0}, 50)
+    batching = Batching(max_parameters=50)
+    updater = Updater.for_model(Member, settings, {"visits": 0}, batching=batching)
     assert updater.consolidator.inspector is updater.upsert.inspector
     assert updater.consolidator.inspector.model is Member
     assert updater.consolidator.field_settings == updater.upsert.field_settings
     assert updater.upsert.defaults == {"visits": 0}
-    assert updater.upsert.chunk_size == 50
+    assert updater.upsert.batching is batching
 
 
 def test_halves_must_share_a_model() -> None:
@@ -71,38 +77,176 @@ def test_bad_settings_fail_before_any_records() -> None:
         Updater.for_model(Member, {"number": FieldSettings(Add())})
 
 
+def test_from_dict_matches_for_model() -> None:
+    updater = Updater.from_dict(
+        Member,
+        {
+            "field_settings": {
+                "visits": {"combiner": "Add"},
+                "name": {"comparer": "CaseInsensitive"},
+            },
+            "defaults": {"visits": 0},
+            "batching": {"max_parameters": 50, "max_keys": 10},
+        },
+    )
+    expected = Updater.for_model(
+        Member,
+        {"visits": FieldSettings(Add()), "name": FieldSettings(comparer=CaseInsensitive())},
+        {"visits": 0},
+    )
+    assert updater.upsert.field_settings == expected.upsert.field_settings
+    assert updater.upsert.defaults == {"visits": 0}
+    assert updater.upsert.batching == Batching(max_parameters=50, max_keys=10)
+
+
+@pytest.mark.parametrize(
+    ("batching", "error", "message"),
+    [
+        ({"max_parameters": 0}, ValueError, "must be at least 1"),
+        ({"max_params": 10}, ValueError, r"unknown batching keys \['max_params'\]"),
+        ({"max_keys": 10}, TypeError, "max_parameters"),
+        (500, TypeError, "batching must be a mapping"),
+    ],
+)
+def test_from_dict_notes_bad_batching(batching: Any, error: type[Exception], message: str) -> None:
+    with pytest.raises(error, match=message) as caught:
+        Updater.from_dict(Member, {"batching": batching})
+    assert caught.value.__notes__ == ["in batching"]
+
+
+def test_from_dict_with_nothing_is_for_model() -> None:
+    updater = Updater.from_dict(Member, {})
+    expected = Updater.for_model(Member)
+    assert updater.upsert.field_settings == expected.upsert.field_settings
+    assert not updater.upsert.defaults
+    assert updater.upsert.batching is None
+
+
+def test_from_dict_refuses_unknown_keys() -> None:
+    with pytest.raises(ValueError, match=r"unknown Updater settings keys \['default'\]"):
+        Updater.from_dict(Member, {"default": {"visits": 0}})
+
+
+def test_from_dict_refuses_a_non_mapping() -> None:
+    with pytest.raises(TypeError, match="must be a mapping, not list"):
+        Updater.from_dict(Member, [])  # type: ignore[arg-type]
+
+
+def test_from_dict_notes_where_a_name_is_wrong() -> None:
+    with pytest.raises(ValueError, match="no combiner named 'Sum'") as caught:
+        Updater.from_dict(Member, {"field_settings": {"visits": {"combiner": "Sum"}}})
+    assert caught.value.__notes__ == ["in combiner", "in field_settings.visits"]
+
+
+def test_from_dict_settings_are_checked_against_the_model() -> None:
+    with pytest.raises(ValueError, match="key field"):
+        Updater.from_dict(Member, {"field_settings": {"number": {"combiner": "Add"}}})
+
+
+def test_for_model_checks_the_fields_named() -> None:
+    Updater.for_model(Member, fields=["number", "name", "visits"])
+    with pytest.raises(ValueError, match=r"Member\.nmae \(did you mean name"):
+        Updater.for_model(Member, fields=["number", "nmae"])
+
+
+def test_from_dict_checks_the_fields_named() -> None:
+    Updater.from_dict(Member, {"fields": ["number", "name"]})
+    with pytest.raises(ValueError, match=r"Member\.vists \(did you mean visits"):
+        Updater.from_dict(Member, {"fields": ["vists"]})
+
+
 # ---- orchestration ----------------------------------------------------------------
 
 
-def test_run_passes_merged_records_and_lists_batch_problems_first() -> None:
+def mock_parts() -> tuple[Any, Any]:
+    r"""An autospec Consolidator and Upsert for Member."""
     consolidator = create_autospec(Consolidator, instance=True)
     upsert = create_autospec(Upsert, instance=True)
     # instance attributes are invisible to autospec, so set them directly
     consolidator.inspector = upsert.inspector = Inspector(Member)
     consolidator.field_settings = upsert.field_settings = {}
+    return consolidator, upsert
+
+
+def test_run_adds_each_step_to_one_result_in_order() -> None:
+    consolidator, upsert = mock_parts()
     merged = {(1,): {"number": 1}}
     within = ((1,), "name", "Ann", "Bo")
     consolidator.consolidate.return_value = (merged, [{"name": "x"}, {"name": "y"}], [within])
     stored = ((1,), "name", "Annie", "Ann")
-    upsert.apply.return_value = UpdateResult(
-        added=[(1,)], rejected=[((2,), "why")], conflicts=[stored]
-    )
+
+    def apply(_session: Any, _merged: Any, result: UpdateResult) -> UpdateResult:
+        result.added.append((1,))
+        result.rejected.append(((2,), "why"))
+        result.conflicts.append(stored)
+        return result
+
+    upsert.apply.side_effect = apply
+
+    def screen(_session: Any, records: Any, result: UpdateResult) -> list[Record]:
+        kept = []
+        for record in records:
+            if record.get("number") == 0:
+                result.rejected.append((record, "screened out"))
+            else:
+                kept.append({**record, "screened": True})
+        return kept
+
     session = create_autospec(Session, instance=True)
-    records = [{"number": 1}]
+    records = [{"number": 0}, {"number": 1}]
 
-    result = Updater(consolidator, upsert).run(session, records)
+    result = Updater(consolidator, upsert, (screen,)).run(session, records)
 
-    consolidator.consolidate.assert_called_once_with(records)
-    upsert.apply.assert_called_once_with(session, merged)
+    consolidator.consolidate.assert_called_once_with([{"number": 1, "screened": True}])
+    upsert.apply.assert_called_once_with(session, merged, result)
     assert result == UpdateResult(
         added=[(1,)],
         rejected=[
+            ({"number": 0}, "screened out"),
             ({"name": "x"}, "no usable key"),
             ({"name": "y"}, "no usable key"),
             ((2,), "why"),
         ],
         conflicts=[within, stored],
     )
+
+
+def test_screens_run_in_order_each_on_what_the_last_kept() -> None:
+    consolidator, upsert = mock_parts()
+    consolidator.consolidate.return_value = ({}, [], [])
+    upsert.apply.side_effect = lambda _session, _merged, result: result
+    seen: list[list[Record]] = []
+
+    def doubler(_session: Any, records: Any, _result: UpdateResult) -> list[Record]:
+        records = list(records)
+        seen.append(records)
+        return [r for record in records for r in (record, dict(record))]
+
+    def counter(_session: Any, records: Any, _result: UpdateResult) -> list[Record]:
+        records = list(records)
+        seen.append(records)
+        return records
+
+    Updater(consolidator, upsert, (doubler, counter)).run(
+        create_autospec(Session, instance=True), [{"number": 1}]
+    )
+    assert [len(batch) for batch in seen] == [1, 2]
+
+
+def test_for_model_puts_screens_before_lookups() -> None:
+    def screen(_session: Any, records: Any, _result: UpdateResult) -> Any:
+        return records
+
+    lookup = Lookup("member_id", Member.number, Member.id)
+    updater = Updater.for_model(Enrollment, screens=[screen], lookups=[lookup])
+    assert updater.screens[0] is screen
+    assert isinstance(updater.screens[1], Lookups)
+
+
+def test_upsert_apply_makes_a_result_if_none_is_given(db_session: Session) -> None:
+    upsert = Upsert(Inspector(Member))
+    result = upsert.apply(db_session, {(1,): {"number": 1, "name": "Ann"}})
+    assert result == UpdateResult(added=[(1,)])
 
 
 # ---- end to end ----------------------------------------------------------------------

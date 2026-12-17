@@ -15,16 +15,76 @@
    :members: merge, conflicts, compare
 ```
 
+## Several Models
+
+```{eval-rst}
+.. autoclass:: hercpysert.Plan
+
+.. autoclass:: hercpysert.Step
+```
+
 ## Model Introspection
 
 ```{eval-rst}
 .. autoclass:: hercpysert.Inspector
+
+.. autoclass:: hercpysert.Reference
+```
+
+## Query Size
+
+```{eval-rst}
+.. autoclass:: hercpysert.Batching
+```
+
+## Screens
+
+```{eval-rst}
+.. autoclass:: hercpysert.Screen
+   :members: __call__
+```
+
+## Lookups
+
+```{eval-rst}
+.. automodule:: hercpysert.lookups
+   :no-members:
+
+.. autoclass:: hercpysert.Lookup
+
+.. autoclass:: hercpysert.Lookups
+```
+
+## Reference Checks
+
+```{eval-rst}
+.. autoclass:: hercpysert.ReferenceCheck
 ```
 
 ## Field Settings
 
 ```{eval-rst}
 .. autoclass:: hercpysert.FieldSettings
+```
+
+## Settings from Data
+
+```{eval-rst}
+.. automodule:: hercpysert.catalog
+   :no-members:
+
+Build a whole Updater this way with :meth:`hercpysert.Updater.from_dict`.
+
+.. autofunction:: hercpysert.field_settings_from_dict
+
+.. autoclass:: hercpysert.Catalog
+   :members: register, build, names
+
+.. autodata:: hercpysert.COMBINERS
+   :no-value:
+
+.. autodata:: hercpysert.COMPARERS
+   :no-value:
 ```
 
 ## Combiners

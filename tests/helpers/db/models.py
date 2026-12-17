@@ -17,6 +17,9 @@ Rating     ``member_id, tag_id``          a composite primary key
 Person     ``id`` (primary key only)      the root of joined inheritance
 Coach      ``badge`` (one column)         a joined-inheritance child, with
                                           required fields in both tables
+Award      ``name`` (one column)          a two-column foreign key, a foreign
+                                          key to a case-insensitive column,
+                                          and a reference to its own table
 ========== ============================== =====================================
 """
 
@@ -26,7 +29,14 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import ForeignKey, MetaData, String, UniqueConstraint, text
+from sqlalchemy import (
+    ForeignKey,
+    ForeignKeyConstraint,
+    MetaData,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -119,3 +129,23 @@ class Coach(Person):
     certified: Mapped[bool]
 
     __mapper_args__ = {"polymorphic_identity": "coach"}
+
+
+class Award(Base):
+    r"""Keyed by ``name``; every other field refers to a stored row.
+
+    ``member_id`` and ``tag_id`` together point at a Rating, ``label_code``
+    at a Label's case-insensitive code, and ``previous_id`` at another Award.
+    """
+
+    __tablename__ = "award"
+    __table_args__ = (
+        ForeignKeyConstraint(["member_id", "tag_id"], ["rating.member_id", "rating.tag_id"]),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    member_id: Mapped[int | None]
+    tag_id: Mapped[int | None]
+    label_code: Mapped[str | None] = mapped_column(String(20), ForeignKey("label.code"))
+    previous_id: Mapped[int | None] = mapped_column(ForeignKey("award.id"))
