@@ -27,6 +27,26 @@
 .. autoclass:: hercpysert.FieldSettings
 ```
 
+## Settings from Data
+
+```{eval-rst}
+.. automodule:: hercpysert.catalog
+   :no-members:
+
+Build a whole Updater this way with :meth:`hercpysert.Updater.from_dict`.
+
+.. autofunction:: hercpysert.field_settings_from_dict
+
+.. autoclass:: hercpysert.Catalog
+   :members: register, build, names
+
+.. autodata:: hercpysert.COMBINERS
+   :no-value:
+
+.. autodata:: hercpysert.COMPARERS
+   :no-value:
+```
+
 ## Combiners
 
 ```{eval-rst}

@@ -71,6 +71,58 @@ def test_bad_settings_fail_before_any_records() -> None:
         Updater.for_model(Member, {"number": FieldSettings(Add())})
 
 
+def test_from_dict_matches_for_model() -> None:
+    updater = Updater.from_dict(
+        Member,
+        {
+            "field_settings": {
+                "visits": {"combiner": "Add"},
+                "name": {"comparer": "CaseInsensitive"},
+            },
+            "defaults": {"visits": 0},
+            "chunk_size": 50,
+        },
+    )
+    expected = Updater.for_model(
+        Member,
+        {"visits": FieldSettings(Add()), "name": FieldSettings(comparer=CaseInsensitive())},
+        {"visits": 0},
+        50,
+    )
+    assert updater.upsert.field_settings == expected.upsert.field_settings
+    assert updater.upsert.defaults == {"visits": 0}
+    assert updater.upsert.chunk_size == 50
+
+
+def test_from_dict_with_nothing_is_for_model() -> None:
+    updater = Updater.from_dict(Member, {})
+    expected = Updater.for_model(Member)
+    assert updater.upsert.field_settings == expected.upsert.field_settings
+    assert updater.upsert.defaults == {}
+    assert updater.upsert.chunk_size == 1000
+
+
+def test_from_dict_refuses_unknown_keys() -> None:
+    with pytest.raises(ValueError, match=r"unknown Updater settings keys \['default'\]"):
+        Updater.from_dict(Member, {"default": {"visits": 0}})
+
+
+def test_from_dict_refuses_a_non_mapping() -> None:
+    with pytest.raises(TypeError, match="must be a mapping, not list"):
+        Updater.from_dict(Member, [])  # type: ignore[arg-type]
+
+
+def test_from_dict_notes_where_a_name_is_wrong() -> None:
+    with pytest.raises(ValueError, match="no combiner named 'Sum'") as caught:
+        Updater.from_dict(Member, {"field_settings": {"visits": {"combiner": "Sum"}}})
+    assert caught.value.__notes__ == ["in combiner", "in field_settings.visits"]
+
+
+def test_from_dict_settings_are_checked_against_the_model() -> None:
+    with pytest.raises(ValueError, match="key field"):
+        Updater.from_dict(Member, {"field_settings": {"number": {"combiner": "Add"}}})
+
+
 # ---- orchestration ----------------------------------------------------------------
 
 

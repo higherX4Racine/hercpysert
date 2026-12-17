@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
+from .catalog import COMBINERS, COMPARERS, Catalog
 from .combiners import Overwrite
 from .comparers import Exact
-from .inspector import Inspector
+from .plain_data import check_entry
 from .typedefs import Combiner, Comparer
 
 
@@ -29,67 +31,74 @@ class FieldSettings:
     combiner: Combiner = Overwrite()
     comparer: Comparer = Exact()
 
+    @classmethod
+    def from_dict(
+        cls,
+        entry: Mapping[str, Any],
+        combiners: Catalog[Combiner] = COMBINERS,
+        comparers: Catalog[Comparer] = COMPARERS,
+    ) -> FieldSettings:
+        r"""Make settings from plain data, such as a field's entry in a JSON file.
+
+        ``entry`` may have a ``"combiner"`` and a ``"comparer"``, each a name
+        or a mapping with a ``"name"`` and keyword arguments (see
+        :class:`~hercpysert.catalog.Catalog`); a part it leaves out keeps its
+        default::
+
+            FieldSettings.from_dict({"combiner": "Greatest"})
+            FieldSettings.from_dict({"comparer": {"name": "Rounded", "places": 2}})
+
+        Parameters
+        ----------
+        entry: Mapping[str, Any]
+            The field's settings as plain data.
+        combiners: Catalog[Combiner]
+            Where combiner names are looked up.
+        comparers: Catalog[Comparer]
+            Where comparer names are looked up.
+
+        Raises
+        ------
+        TypeError
+            If ``entry`` isn't a mapping, or a part's arguments don't fit.
+        ValueError
+            If ``entry`` has keys other than ``"combiner"`` and
+            ``"comparer"``, or a part names nothing in its catalog. The
+            error's notes say which part.
+        """
+        entry = check_entry("field settings", entry, "combiner", "comparer")
+        parts: dict[str, Any] = {}
+        for part, catalog in (("combiner", combiners), ("comparer", comparers)):
+            if part not in entry:
+                continue
+            try:
+                parts[part] = catalog.build(entry[part])
+            except (TypeError, ValueError) as err:
+                err.add_note(f"in {part}")
+                raise
+        return cls(**parts)
+
 
 DEFAULT_SETTINGS = FieldSettings()
 
 
-def resolve_field_settings(
-    inspector: Inspector, field_settings: Mapping[str, FieldSettings] | None
+def field_settings_from_dict(
+    entries: Mapping[str, Mapping[str, Any]],
+    combiners: Catalog[Combiner] = COMBINERS,
+    comparers: Catalog[Comparer] = COMPARERS,
 ) -> dict[str, FieldSettings]:
-    r"""Check ``field_settings`` against a model and fill in the defaults.
+    r"""Make each field's settings from plain data, with :meth:`FieldSettings.from_dict`.
 
-    Returns
-    -------
-    dict[str, FieldSettings]
-        Settings for every key field and unconstrained field of the model, in
-        that order; fields that ``field_settings`` doesn't name get the default.
-
-    Raises
-    ------
-    TypeError
-        If a value isn't a ``FieldSettings``.
-    ValueError
-        If a name isn't a key or unconstrained field of the model, if a key
-        field has a combiner other than ``Overwrite``, or if a comparer doesn't
-        accept the Python type of its field's column.
+    ``entries`` maps field names to their settings, such as
+    ``{"end_date": {"combiner": "Greatest"}}``. Field names aren't checked
+    here: that happens when the settings meet a model, in the Consolidator
+    and Upsert. A mistake's notes name the field.
     """
-    given = dict(field_settings or {})
-    model = inspector.model.__name__
-    fields = (*inspector.key_fields, *inspector.unconstrained_fields)
-
-    for name, settings in given.items():
-        if not isinstance(settings, FieldSettings):
-            raise TypeError(
-                f"settings for {model}.{name} must be a FieldSettings, "
-                f"not {type(settings).__name__}"
-            )
-        if name not in fields:
-            raise ValueError(f"{model}.{name} {_why_not_settable(inspector, name)}")
-        if name in inspector.key_fields and not isinstance(settings.combiner, Overwrite):
-            raise ValueError(
-                f"{model}.{name} is a key field, so it can't have a combiner; "
-                "key fields are never combined"
-            )
-        _check_comparer_type(inspector, name, settings.comparer)
-
-    return {f: given.get(f, DEFAULT_SETTINGS) for f in fields}
-
-
-def _why_not_settable(inspector: Inspector, name: str) -> str:
-    if name == inspector.discriminator:
-        return "is the polymorphic discriminator, which is never compared or combined"
-    if name in inspector.primary_keys:
-        return "is a primary key but not the key, so it is never compared or combined"
-    return "is not a field that can have settings"
-
-
-def _check_comparer_type(inspector: Inspector, name: str, comparer: Comparer) -> None:
-    accepts: tuple[type, ...] | None = getattr(comparer, "accepts", None)
-    column_type = inspector.python_type(name)
-    if accepts is None or column_type is None or issubclass(column_type, accepts):
-        return
-    raise ValueError(
-        f"{type(comparer).__name__} can't compare {inspector.model.__name__}.{name}: "
-        f"it accepts {[t.__name__ for t in accepts]}, "
-        f"but the column holds {column_type.__name__}"
-    )
+    settings: dict[str, FieldSettings] = {}
+    for name, entry in entries.items():
+        try:
+            settings[name] = FieldSettings.from_dict(entry, combiners, comparers)
+        except (TypeError, ValueError) as err:
+            err.add_note(f"in field_settings.{name}")
+            raise
+    return settings

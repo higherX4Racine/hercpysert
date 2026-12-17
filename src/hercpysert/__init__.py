@@ -12,9 +12,10 @@ from .combiners import (
     Overwrite,
     Review,
 )
+from .catalog import COMBINERS, COMPARERS, Catalog
 from .comparers import CaseInsensitive, Exact, Rounded, Trimmed, UtcNaive
 from .consolidate import Consolidator
-from .field_settings import FieldSettings
+from .field_settings import FieldSettings, field_settings_from_dict
 from .inspector import Inspector
 from .merger import Merger
 from .typedefs import Combiner, Comparer, Conflict, FieldNames, Key, Record
@@ -24,8 +25,11 @@ from .upsert import Upsert
 
 __all__ = [
     "__version__",
+    "COMBINERS",
+    "COMPARERS",
     "Add",
     "CaseInsensitive",
+    "Catalog",
     "Combiner",
     "Comparer",
     "Concatenate",
@@ -50,4 +54,5 @@ __all__ = [
     "Updater",
     "Upsert",
     "UtcNaive",
+    "field_settings_from_dict",
 ]

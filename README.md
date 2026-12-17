@@ -69,6 +69,28 @@ exception is loading the same record twice: `Overwrite`, `Ignore`,
 `LogicalOr`, `Greatest` and `Least` give the same result, but `Add` and
 `Concatenate` count the record again.
 
+### Settings from a configuration file
+
+Settings can also be written as plain data, such as a JSON file, by naming
+combiners and comparers. A name alone builds the class with no arguments; a
+mapping with a `"name"` passes its other keys as keyword arguments:
+
+```python
+updater = Updater.from_dict(Enrollment, {
+    "field_settings": {
+        "end_date": {"combiner": "Greatest"},
+        "score": {"comparer": {"name": "Rounded", "places": 2}},
+    },
+    "defaults": {"sped": False},
+})
+```
+
+`FieldSettings.from_dict` reads one field's entry, and
+`field_settings_from_dict` reads a mapping of them. A mistake's notes say where
+it is, such as `in field_settings.score`. Names are looked up in the `Catalog`s
+`COMBINERS` and `COMPARERS`; `COMBINERS.register(MyCombiner)` adds your own, or
+pass your own `Catalog` to any of these functions.
+
 ### Conflicts for review
 
 Some disagreements should be settled by a person, not by a rule. Give such a

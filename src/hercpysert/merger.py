@@ -6,10 +6,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .combiners import Review
-from .field_settings import FieldSettings, resolve_field_settings
+from .combiners import Overwrite, Review
+from .field_settings import DEFAULT_SETTINGS, FieldSettings
 from .inspector import Inspector
 from .text import is_blank
+from .typedefs import Comparer
 
 CARRIED_KEY_SETTINGS = FieldSettings(combiner=Review())
 r"""How carried primary keys merge: the first value is kept and others reported."""
@@ -51,11 +52,74 @@ class Merger:
         field_settings: Mapping[str, FieldSettings] | None = None,
     ) -> None:
         self.inspector = inspector
-        self.field_settings = resolve_field_settings(inspector, field_settings)
+        self.field_settings = self._bind(field_settings)
         self._rules = {
             **dict.fromkeys(inspector.carried_keys, CARRIED_KEY_SETTINGS),
             **self.field_settings,
         }
+
+    def _bind(
+        self, field_settings: Mapping[str, FieldSettings] | None
+    ) -> dict[str, FieldSettings]:
+        r"""Check ``field_settings`` against the model and fill in the defaults.
+
+        Returns
+        -------
+        dict[str, FieldSettings]
+            Settings for every key field and unconstrained field of the model,
+            in that order; fields that ``field_settings`` doesn't name get the
+            default.
+
+        Raises
+        ------
+        TypeError
+            If a value isn't a ``FieldSettings``.
+        ValueError
+            If a name isn't a key or unconstrained field of the model, if a key
+            field has a combiner other than ``Overwrite``, or if a comparer
+            doesn't accept the Python type of its field's column.
+        """
+        inspector = self.inspector
+        given = dict(field_settings or {})
+        model = inspector.model.__name__
+        fields = (*inspector.key_fields, *inspector.unconstrained_fields)
+
+        for name, settings in given.items():
+            if not isinstance(settings, FieldSettings):
+                raise TypeError(
+                    f"settings for {model}.{name} must be a FieldSettings, "
+                    f"not {type(settings).__name__}"
+                )
+            if name not in fields:
+                raise ValueError(f"{model}.{name} {self._why_not_settable(name)}")
+            if name in inspector.key_fields and not isinstance(settings.combiner, Overwrite):
+                raise ValueError(
+                    f"{model}.{name} is a key field, so it can't have a combiner; "
+                    "key fields are never combined"
+                )
+            self._check_comparer_type(name, settings.comparer)
+
+        return {f: given.get(f, DEFAULT_SETTINGS) for f in fields}
+
+    def _why_not_settable(self, name: str) -> str:
+        r"""Why ``name`` can't have settings, to finish an error message."""
+        if name == self.inspector.discriminator:
+            return "is the polymorphic discriminator, which is never compared or combined"
+        if name in self.inspector.primary_keys:
+            return "is a primary key but not the key, so it is never compared or combined"
+        return "is not a field that can have settings"
+
+    def _check_comparer_type(self, name: str, comparer: Comparer) -> None:
+        r"""Raise ``ValueError`` if ``comparer`` doesn't accept ``name``'s column type."""
+        accepts: tuple[type, ...] | None = getattr(comparer, "accepts", None)
+        column_type = self.inspector.python_type(name)
+        if accepts is None or column_type is None or issubclass(column_type, accepts):
+            return
+        raise ValueError(
+            f"{type(comparer).__name__} can't compare {self.inspector.model.__name__}.{name}: "
+            f"it accepts {[t.__name__ for t in accepts]}, "
+            f"but the column holds {column_type.__name__}"
+        )
 
     def merge(self, field: str, older: Any, newer: Any) -> Any:
         r"""Merge two values of ``field``, ``older`` first.
