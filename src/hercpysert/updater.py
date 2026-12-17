@@ -45,6 +45,34 @@ class Updater:
     upsert: Upsert
     screens: tuple[Screen, ...] = field(default_factory=tuple)
 
+    @property
+    def model(self) -> type[DeclarativeBase]:
+        r"""The model this Updater writes."""
+        return self.upsert.inspector.model
+
+    @property
+    def needs(self) -> frozenset[type[Any]]:
+        r"""The models whose stored rows this Updater reads while it runs.
+
+        They are the models its foreign keys point at (see
+        :attr:`Inspector.references`) and the models its
+        :class:`~hercpysert.Lookups` search. Load them first, for example
+        with a :class:`~hercpysert.Plan`. A reference to the model itself is
+        included. Foreign keys count even when ``check_references`` is off,
+        because the database may still enforce them. Other screens are
+        opaque: name what they read in :attr:`Step.after
+        <hercpysert.Step.after>`.
+        """
+        needed: set[type[Any]] = {
+            reference.target_model
+            for reference in self.upsert.inspector.references
+            if reference.target_model is not None
+        }
+        for screen in self.screens:
+            if isinstance(screen, Lookups):
+                needed.update(lookup.match.class_ for lookup in screen.lookups)
+        return frozenset(needed)
+
     def __post_init__(self) -> None:
         consolidated = self.consolidator.inspector.model
         written = self.upsert.inspector.model

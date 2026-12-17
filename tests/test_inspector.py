@@ -438,3 +438,9 @@ def test_check_fields_accepts_writable_fields() -> None:
 def test_check_fields_refuses(model: Any, names: list[str], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         Inspector(model).check_fields(names)
+
+
+def test_reference_target_model() -> None:
+    by_fields = {r.fields: r.target_model for r in Inspector(ProbeReferrer).references}
+    assert by_fields == {("code",): None, ("secret",): ProbeHidden}
+    assert [r.target_model for r in Inspector(Rating).references] == [Member, Tag]

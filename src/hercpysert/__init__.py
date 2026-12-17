@@ -20,6 +20,7 @@ from .inspector import Inspector, Reference
 from .key_table import Batching
 from .lookups import Lookup, Lookups
 from .merger import Merger
+from .plan import Plan, Step
 from .references import ReferenceCheck
 from .screens import Screen
 from .typedefs import Combiner, Comparer, Conflict, FieldNames, Key, Record
@@ -53,12 +54,14 @@ __all__ = [
     "LogicalOr",
     "Merger",
     "Overwrite",
+    "Plan",
     "Record",
     "Reference",
     "ReferenceCheck",
     "Review",
     "Rounded",
     "Screen",
+    "Step",
     "Trimmed",
     "UpdateResult",
     "Updater",

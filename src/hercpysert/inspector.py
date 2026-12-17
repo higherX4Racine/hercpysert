@@ -31,12 +31,15 @@ class Reference:
         no model maps it; used in messages.
     target_fields: FieldNames
         The names of ``columns`` in ``target``; used in messages.
+    target_model: type[Any] | None
+        The model whose table holds ``columns``, or None if no model maps it.
     """
 
     fields: FieldNames
     columns: tuple[Column[Any], ...]
     target: str
     target_fields: FieldNames
+    target_model: type[Any] | None = None
 
     def describe_missing(self, values: Key) -> str:
         r"""Say that no stored row has ``values``, such as ``no Member with id 7``."""
@@ -278,7 +281,7 @@ class Inspector:
                 names.append(owner.get_property_by_column(column).key)
             except UnmappedColumnError:
                 names.append(column.name)
-        return Reference(fields, targets, owner.class_.__name__, tuple(names))
+        return Reference(fields, targets, owner.class_.__name__, tuple(names), owner.class_)
 
     def column_type(self, name: str) -> TypeEngine[Any]:
         r"""The SQL type of a field's column, for binding values the way the column does."""

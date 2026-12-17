@@ -63,6 +63,8 @@ mapping.
    sequence, each adding to one **`UpdateResult`** that lists the keys added,
    the fields changed, the records rejected and the conflicts found in
    `Review` fields.
+7. **`Plan`** runs several Updaters in one session, each after the models it
+   reads from have been loaded.
 
 Nothing is committed: the caller owns the transaction.
 
@@ -212,6 +214,38 @@ compare and return values: a case-insensitive collation calls `'abc'` and
 you stored, and SQLite drops time zones. Settings such as
 `FieldSettings(comparer=CaseInsensitive())` record those facts in your code,
 which also shows what to revisit when moving to another database.
+
+### Loading several models
+
+Models that refer to each other must be loaded parents first, so that lookups
+and foreign key checks find the rows they need. A `Plan` works out that order:
+
+```python
+from hercpysert import Plan, Step, Updater
+
+plan = Plan([
+    Step("Sections", Updater.for_model(Section, lookups=[...]), read_sections),
+    Step("Courses", Updater.for_model(Course), read_courses),
+    Step("Students", Updater.for_model(Student), read_students),
+])
+plan.names  # ["Courses", "Sections", "Students"]
+for name, result in plan.run(session):
+    print(name, len(result.added), len(result.rejected))
+```
+
+Each step's `Updater.needs` names the models it reads: those its foreign keys
+point at and those its lookups search. A step goes after every step that
+writes one of them, and a step that writes a subclass counts as writing its
+base class too. A model no step writes is taken to be loaded already. Name any
+other dependency, such as a table a custom screen reads, in `Step(...,
+after=("Courses",))`. Otherwise the steps keep the order you gave them, and a
+cycle is refused when the Plan is built.
+
+Each step's records come from a function that is called only when the step
+runs, so files are opened one at a time. `run` yields each step's name and
+result as it finishes, so you decide what to report and whether to go on;
+`dict(plan.run(session))` runs them all. Every step writes in the same
+session, and nothing is committed.
 
 ### Checking field names
 

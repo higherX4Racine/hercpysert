@@ -15,6 +15,14 @@
    :members: merge, conflicts, compare
 ```
 
+## Several Models
+
+```{eval-rst}
+.. autoclass:: hercpysert.Plan
+
+.. autoclass:: hercpysert.Step
+```
+
 ## Model Introspection
 
 ```{eval-rst}
