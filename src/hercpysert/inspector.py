@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 from typing import Any
 
 from sqlalchemy import Column, ColumnElement, ForeignKeyConstraint, Table, UniqueConstraint, inspect
@@ -101,6 +102,43 @@ class Inspector:
         stored row's value never changes.
         """
         return tuple(p for p in self.primary_keys if p not in self.key_fields)
+
+    @property
+    def writable_fields(self) -> FieldNames:
+        r"""The fields records can fill: primary keys, key fields and unconstrained fields.
+
+        The polymorphic discriminator isn't one: the ORM sets it from the
+        model's class.
+        """
+        fields = (*self.primary_keys, *self.key_fields, *self.unconstrained_fields)
+        return tuple(dict.fromkeys(fields))
+
+    def check_fields(self, names: Iterable[str]) -> None:
+        r"""Raise if any of ``names`` isn't a field records can fill.
+
+        Use it to catch a misspelled field before any record is read: fields
+        that the model doesn't have are otherwise ignored when records are
+        consolidated. Each wrong name is listed with why it can't be filled,
+        or with the writable fields it is closest to.
+
+        Raises
+        ------
+        ValueError
+            If a name isn't one of :attr:`writable_fields`.
+        """
+        writable = self.writable_fields
+        problems = [self._describe_unwritable(n, writable) for n in names if n not in writable]
+        if problems:
+            raise ValueError(f"records can't fill {', '.join(problems)}")
+
+    def _describe_unwritable(self, name: str, writable: FieldNames) -> str:
+        r"""``Model.name`` with why records can't fill it, or what it may have meant."""
+        dotted = f"{self.model.__name__}.{name}"
+        if name == self.discriminator:
+            return f"{dotted} (the polymorphic discriminator, which the ORM sets)"
+        if close := get_close_matches(name, writable, n=3):
+            return f"{dotted} (did you mean {' or '.join(close)}?)"
+        return dotted
 
     @property
     def references(self) -> tuple[Reference, ...]:

@@ -143,6 +143,18 @@ def test_from_dict_settings_are_checked_against_the_model() -> None:
         Updater.from_dict(Member, {"field_settings": {"number": {"combiner": "Add"}}})
 
 
+def test_for_model_checks_the_fields_named() -> None:
+    Updater.for_model(Member, fields=["number", "name", "visits"])
+    with pytest.raises(ValueError, match=r"Member\.nmae \(did you mean name"):
+        Updater.for_model(Member, fields=["number", "nmae"])
+
+
+def test_from_dict_checks_the_fields_named() -> None:
+    Updater.from_dict(Member, {"fields": ["number", "name"]})
+    with pytest.raises(ValueError, match=r"Member\.vists \(did you mean visits"):
+        Updater.from_dict(Member, {"fields": ["vists"]})
+
+
 # ---- orchestration ----------------------------------------------------------------
 
 

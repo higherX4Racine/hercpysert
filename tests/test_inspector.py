@@ -391,3 +391,50 @@ def test_references(model: Any, expected: list[Any]) -> None:
 def test_describe_missing(index: int, values: tuple[Any, ...], message: str) -> None:
     reference: Reference = Inspector(Award).references[index]
     assert reference.describe_missing(values) == message
+
+
+# ---- fields records can fill ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        (Tag, ("id", "label")),
+        (Member, ("id", "number", "name", "nickname", "visits", "active")),
+        (Rating, ("member_id", "tag_id", "score")),
+        # the discriminator "type" is left out
+        (Coach, ("id", "badge", "family_name", "given_name", "certified")),
+    ],
+    ids=["Tag", "Member", "Rating-composite-primary-key", "Coach-discriminator"],
+)
+def test_writable_fields(model: Any, expected: FieldNames) -> None:
+    assert Inspector(model).writable_fields == expected
+
+
+def test_check_fields_accepts_writable_fields() -> None:
+    Inspector(Coach).check_fields(["id", "badge", "certified"])
+    Inspector(Coach).check_fields([])
+
+
+@pytest.mark.parametrize(
+    ("model", "names", "message"),
+    [
+        (Member, ["nickame"], r"^records can't fill Member\.nickame \(did you mean nickname"),
+        (Member, ["zzz"], r"^records can't fill Member\.zzz$"),
+        (
+            Coach,
+            ["type"],
+            r"^records can't fill Coach\.type \(the polymorphic discriminator, "
+            r"which the ORM sets\)$",
+        ),
+        (
+            Member,
+            ["name", "zzz", "nam3"],
+            r"^records can't fill Member\.zzz, Member\.nam3 \(did you mean name",
+        ),
+    ],
+    ids=["misspelled", "unknown", "discriminator", "several"],
+)
+def test_check_fields_refuses(model: Any, names: list[str], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        Inspector(model).check_fields(names)

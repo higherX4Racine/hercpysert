@@ -77,8 +77,15 @@ class Updater:
         check_references: bool = True,
         screens: Sequence[Screen] = (),
         lookups: Sequence[Lookup] = (),
+        fields: Iterable[str] | None = None,
     ) -> Updater:
         r"""Build an Updater whose parts share one Inspector of ``model``.
+
+        ``fields``, if given, names the model fields the records will fill.
+        Each must be one records can fill (see
+        :meth:`Inspector.check_fields`), so a misspelled field fails here
+        instead of being ignored when the records are consolidated. A lookup's
+        ``source`` isn't a model field, so leave it out.
 
         ``screens`` run first, in order, then ``lookups`` as one
         :class:`~hercpysert.Lookups`, so a screen can supply the values the
@@ -87,6 +94,8 @@ class Updater:
         does.
         """
         inspector = Inspector(model)
+        if fields is not None:
+            inspector.check_fields(fields)
         return cls(
             Consolidator(inspector, field_settings),
             Upsert(
@@ -113,7 +122,8 @@ class Updater:
         ``"field_settings"`` mapping read by
         :func:`~hercpysert.field_settings.field_settings_from_dict`, a
         ``"defaults"`` record, a ``"batching"`` mapping of :class:`Batching
-        <hercpysert.Batching>`'s arguments, ``"check_references"``, and
+        <hercpysert.Batching>`'s arguments, ``"check_references"``,
+        ``"fields"``, a list of the fields the records fill, and
         ``"lookups"``, a list of entries read by :meth:`Lookup.from_dict
         <hercpysert.Lookup.from_dict>` that name attributes of ``model``'s
         sibling models as ``"Model.field"``::
@@ -154,6 +164,7 @@ class Updater:
             "batching",
             "check_references",
             "lookups",
+            "fields",
         )
         settings = field_settings_from_dict(entry.get("field_settings", {}), combiners, comparers)
         lookups = []
@@ -178,6 +189,7 @@ class Updater:
             batching=batching,
             check_references=entry.get("check_references", True),
             lookups=lookups,
+            fields=entry.get("fields"),
         )
 
     def run(self, session: Session, records: Iterable[Record]) -> UpdateResult:

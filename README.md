@@ -213,6 +213,22 @@ you stored, and SQLite drops time zones. Settings such as
 `FieldSettings(comparer=CaseInsensitive())` record those facts in your code,
 which also shows what to revisit when moving to another database.
 
+### Checking field names
+
+A record field that the model doesn't have is ignored, so a misspelled one
+loses its values without any error. Name the fields your records fill, and
+the Updater checks them when it is built:
+
+```python
+updater = Updater.for_model(Member, fields=["number", "name", "nickame"])
+# ValueError: records can't fill Member.nickame (did you mean nickname or name?)
+```
+
+In `Updater.from_dict`, write `"fields": ["number", "name"]`. Leave out a
+lookup's `source`, which isn't a model field. The fields records can fill are
+`Inspector.writable_fields`: the primary keys, the key fields and the
+unconstrained fields, but not the polymorphic discriminator, which the ORM sets.
+
 ---
 
 ## Installation
