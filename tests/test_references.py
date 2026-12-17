@@ -11,7 +11,7 @@ from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Session
 
-from hercpysert import Inspector, Record, ReferenceCheck, UpdateResult, Updater, Upsert
+from hercpysert import Batching, Inspector, Record, ReferenceCheck, UpdateResult, Updater, Upsert
 
 from .helpers.db import (
     Award,
@@ -168,12 +168,12 @@ def test_updater_passes_check_references_on(check: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("chunk_size", "selects"),
+    ("max_parameters", "selects"),
     [(1000, 1), (4, 3), (1, 5)],
     ids=["one-query", "two-values-each", "one-value-each"],
 )
-def test_lookups_are_chunked(db_session: Session, chunk_size: int, selects: int) -> None:
-    check = ReferenceCheck(Inspector(Award).references[2:], chunk_size)
+def test_lookups_are_chunked(db_session: Session, max_parameters: int, selects: int) -> None:
+    check = ReferenceCheck(Inspector(Award).references[2:], Batching(max_parameters))
     records = {(f"a{n}",): {"name": f"a{n}", "previous_id": n} for n in range(5)}
     with StatementLog(db_session) as log:
         problems = check.problems(db_session, records)

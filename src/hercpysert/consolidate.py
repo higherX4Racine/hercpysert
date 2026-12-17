@@ -17,6 +17,11 @@ class Consolidator(Merger):
     Values are merged with the rules Consolidator inherits from
     :class:`Merger`, the same rules Upsert uses to merge them into stored rows.
 
+    Every string value, key fields included, is stripped of leading and
+    trailing whitespace first, and the stripped value is the one kept, so
+    ``" Ann "`` becomes ``"Ann"``. A value that is then ``None`` or ``""``
+    is blank: it carries no information and is skipped.
+
     Parameters
     ----------
     inspector: Inspector
@@ -43,9 +48,10 @@ class Consolidator(Merger):
         merged. The merged record keeps the key values of the first record
         with that key.
 
-        Blank values are skipped. A field's first non-blank value is stored
-        as is; later values are merged in with :meth:`Merger.merge`, so
-        records should arrive oldest-first.
+        String values are stripped of leading and trailing whitespace, and
+        blank values (``None``, or ``""`` after stripping) are skipped. A
+        field's first non-blank value is kept as is; later values are merged
+        in with :meth:`Merger.merge`, so records should arrive oldest-first.
 
         Returns
         -------
@@ -89,8 +95,10 @@ class Consolidator(Merger):
     def key_for(self, row: Record) -> Key | None:
         r"""The row's key as a tuple, or None if it can't identify a record.
 
-        A blank value in a nullable key field becomes ``None`` and is part of
-        the key. A blank value in any other key field, or a key whose values
+        String values are stripped of leading and trailing whitespace first,
+        so ``" A1"`` and ``"A1"`` give the same key. A blank value (``None``,
+        or ``""`` after stripping) in a nullable key field becomes ``None``
+        and is part of the key. A blank value in any other key field, or a key whose values
         are all blank, means the row can't be identified.
         """
         key: list[Any] = []

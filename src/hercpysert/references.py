@@ -12,7 +12,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from .inspector import Reference
-from .key_table import keys_per_lookup, numbered_keys
+from .key_table import Batching, numbered_keys
 from .text import is_blank
 from .typedefs import Key, Record
 
@@ -34,13 +34,16 @@ class ReferenceCheck:  # pylint: disable=too-few-public-methods  # one job, one 
     ----------
     references: Sequence[Reference]
         The foreign keys to check, usually :attr:`Inspector.references`.
-    chunk_size: int
-        Roughly how many bound parameters each lookup query uses.
+    batching: Batching | None
+        How big each lookup query may be; None to read the limits from the
+        database when the batch runs (see :meth:`Batching.from_database`).
     """
 
-    def __init__(self, references: Sequence[Reference], chunk_size: int = 1000) -> None:
+    def __init__(
+        self, references: Sequence[Reference], batching: Batching | None = None
+    ) -> None:
         self.references = tuple(references)
-        self.chunk_size = chunk_size
+        self.batching = batching
 
     def problems(self, session: Session, records: Mapping[Key, Record]) -> dict[Key, str]:
         r"""Why each record that refers to a missing row can't be written.
@@ -82,7 +85,8 @@ class ReferenceCheck:  # pylint: disable=too-few-public-methods  # one job, one 
         r"""Those of ``values`` that some stored row has in ``reference.columns``."""
         columns = reference.columns
         types = [c.type for c in columns]
-        for chunk in batched(values, keys_per_lookup(self.chunk_size, len(columns))):
+        per_query = Batching.resolve(self.batching, session).keys_per_query(len(columns))
+        for chunk in batched(values, per_query):
             requested = numbered_keys(chunk, types)
             criteria = and_(*(c == requested.c[f"k{n}"] for n, c in enumerate(columns)))
             query = (

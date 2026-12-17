@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import MetaData, insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from hercpysert import Inspector, Lookup, Lookups, Record, UpdateResult, Updater
+from hercpysert import Batching, Inspector, Lookup, Lookups, Record, UpdateResult, Updater
 from hercpysert.lookups import model_attribute
 
 from .helpers.db import (
@@ -233,14 +233,16 @@ def test_a_joined_inheritance_model_can_be_searched(db_session: Session) -> None
 
 
 @pytest.mark.parametrize(
-    ("chunk_size", "selects"),
+    ("max_parameters", "selects"),
     [(1000, 1), (4, 3), (2, 5)],
     ids=["one-query", "two-values-each", "one-value-each"],
 )
-def test_lookups_are_chunked(db_session: Session, chunk_size: int, selects: int) -> None:
+def test_lookups_are_chunked(db_session: Session, max_parameters: int, selects: int) -> None:
     records = [{"member_number": n} for n in range(5)] * 2
     with StatementLog(db_session) as log:
-        _, rejected = fill(db_session, [BY_NUMBER], records, chunk_size=chunk_size)
+        _, rejected = fill(
+            db_session, [BY_NUMBER], records, batching=Batching(max_parameters)
+        )
     assert len(rejected) == 10
     assert len(log.selects) == selects
 

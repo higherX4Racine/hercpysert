@@ -125,8 +125,9 @@ class Merger:
         r"""Merge two values of ``field``, ``older`` first.
 
         A blank value (``None`` or ``""``) carries no information, so the
-        other value is kept. Two non-blank values are merged with the field's
-        combiner.
+        other value is kept. Values aren't stripped here: the Consolidator
+        strips incoming strings before they are merged. Two non-blank values
+        are merged with the field's combiner.
         """
         if is_blank(newer):
             return older

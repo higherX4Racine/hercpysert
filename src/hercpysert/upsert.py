@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .field_settings import FieldSettings
 from .inspector import Inspector
-from .key_table import MAX_KEYS_PER_LOOKUP, keys_per_lookup, numbered_keys
+from .key_table import Batching, numbered_keys
 from .merger import Merger
 from .references import ReferenceCheck
 from .text import is_blank
@@ -22,7 +22,6 @@ from .update_result import UpdateResult
 
 __all__ = [
     "AMBIGUOUS_KEY",
-    "MAX_KEYS_PER_LOOKUP",
     "SHARED_PRIMARY_KEY",
     "SHARED_ROW",
     "TAKEN_PRIMARY_KEY",
@@ -43,6 +42,11 @@ class Upsert(Merger):
     its own collation and type rules do the matching. A NULL in a nullable
     unique field is part of the key and matches a stored NULL. New keys are
     bulk-inserted.
+
+    Upsert expects a Consolidator's output: it doesn't strip whitespace from
+    the values it is given, as the Consolidator does. Stored values are never
+    cleaned, but a stored ``""`` counts as blank, so any incoming value fills
+    it.
 
     For an existing row, each field's stored value is treated as older than
     the incoming one and the two are merged with :meth:`Merger.merge`, the
@@ -73,8 +77,9 @@ class Upsert(Merger):
         Settings for the model's fields. Pass the Consolidator's settings.
     defaults: Record | None
         Values for unconstrained fields of new rows that the records lack.
-    chunk_size: int
-        Roughly how many bound parameters each lookup query uses.
+    batching: Batching | None
+        How big each lookup query may be; None to read the limits from the
+        database when the batch runs (see :meth:`Batching.from_database`).
     check_references: bool
         Whether to reject records whose foreign keys point at missing rows.
 
@@ -86,8 +91,8 @@ class Upsert(Merger):
         Settings for every key field and unconstrained field of the model.
     defaults: Record
         The defaults passed in.
-    chunk_size: int
-        The chunk size passed in.
+    batching: Batching | None
+        The batching passed in.
     reference_check: ReferenceCheck | None
         Checks the model's foreign keys, or None if ``check_references`` is False.
     """
@@ -97,14 +102,15 @@ class Upsert(Merger):
         inspector: Inspector,
         field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
-        chunk_size: int = 1000,
+        *,
+        batching: Batching | None = None,
         check_references: bool = True,
     ) -> None:
         super().__init__(inspector, field_settings)
         self.defaults: Record = dict(defaults or {})
-        self.chunk_size = chunk_size
+        self.batching = batching
         self.reference_check = (
-            ReferenceCheck(inspector.references, chunk_size) if check_references else None
+            ReferenceCheck(inspector.references, batching) if check_references else None
         )
 
         if unknown := set(self.defaults) - set(inspector.unconstrained_fields):
@@ -226,7 +232,7 @@ class Upsert(Merger):
         fields = list(self.inspector.primary_keys)
         columns = self.inspector.primary_key_columns
         pattern = (False,) * len(fields)
-        per_lookup = keys_per_lookup(self.chunk_size, len(fields))
+        per_lookup = Batching.resolve(self.batching, session).keys_per_query(len(fields))
         for chunk in batched(values, per_lookup):
             requested = self._key_table(fields, pattern, chunk)
             criteria = and_(*(c == requested.c[f"k{n}"] for n, c in enumerate(columns)))
@@ -243,10 +249,11 @@ class Upsert(Merger):
         for key in keys:
             by_pattern[tuple(v is None for v in key)].append(key)
 
+        batching = Batching.resolve(self.batching, session)
         matches: dict[Key, list[Record]] = defaultdict(list)
         for pattern, group in by_pattern.items():
             value_fields = [f for f, null in zip(self.inspector.key_fields, pattern) if not null]
-            rows_per_lookup = keys_per_lookup(self.chunk_size, len(value_fields))
+            rows_per_lookup = batching.keys_per_query(len(value_fields))
             for chunk in batched(group, rows_per_lookup):
                 for index, row in self._lookup(session, value_fields, pattern, chunk):
                     matches[chunk[index]].append(row)

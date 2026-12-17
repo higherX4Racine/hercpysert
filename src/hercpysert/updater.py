@@ -13,6 +13,7 @@ from .catalog import COMBINERS, COMPARERS, Catalog
 from .consolidate import Consolidator
 from .field_settings import FieldSettings, field_settings_from_dict
 from .inspector import Inspector
+from .key_table import Batching
 from .lookups import Lookup, Lookups
 from .plain_data import check_entry
 from .typedefs import Combiner, Comparer, Record
@@ -67,8 +68,8 @@ class Updater:
         model: type[DeclarativeBase],
         field_settings: Mapping[str, FieldSettings] | None = None,
         defaults: Record | None = None,
-        chunk_size: int = 1000,
         *,
+        batching: Batching | None = None,
         check_references: bool = True,
         lookups: Sequence[Lookup] = (),
     ) -> Updater:
@@ -81,8 +82,14 @@ class Updater:
         inspector = Inspector(model)
         return cls(
             Consolidator(inspector, field_settings),
-            Upsert(inspector, field_settings, defaults, chunk_size, check_references),
-            Lookups(inspector, lookups, chunk_size) if lookups else None,
+            Upsert(
+                inspector,
+                field_settings,
+                defaults,
+                batching=batching,
+                check_references=check_references,
+            ),
+            Lookups(inspector, lookups, batching) if lookups else None,
         )
 
     @classmethod
@@ -98,7 +105,8 @@ class Updater:
         ``entry`` may have any of :meth:`for_model`'s settings: a
         ``"field_settings"`` mapping read by
         :func:`~hercpysert.field_settings.field_settings_from_dict`, a
-        ``"defaults"`` record, a ``"chunk_size"``, ``"check_references"``, and
+        ``"defaults"`` record, a ``"batching"`` mapping of :class:`Batching
+        <hercpysert.Batching>`'s arguments, ``"check_references"``, and
         ``"lookups"``, a list of entries read by :meth:`Lookup.from_dict
         <hercpysert.Lookup.from_dict>` that name attributes of ``model``'s
         sibling models as ``"Model.field"``::
@@ -136,7 +144,7 @@ class Updater:
             entry,
             "field_settings",
             "defaults",
-            "chunk_size",
+            "batching",
             "check_references",
             "lookups",
         )
@@ -148,11 +156,19 @@ class Updater:
             except (TypeError, ValueError) as err:
                 err.add_note(f"in lookups[{index}]")
                 raise
+        batching = None
+        if "batching" in entry:
+            try:
+                limits = check_entry("batching", entry["batching"], "max_parameters", "max_keys")
+                batching = Batching(**limits)
+            except (TypeError, ValueError) as err:
+                err.add_note("in batching")
+                raise
         return cls.for_model(
             model,
             settings or None,
             entry.get("defaults"),
-            entry.get("chunk_size", 1000),
+            batching=batching,
             check_references=entry.get("check_references", True),
             lookups=lookups,
         )

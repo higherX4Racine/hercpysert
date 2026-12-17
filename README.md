@@ -34,7 +34,9 @@ mapping.
    key. A record whose value matches no stored row, or several rows that
    disagree, is rejected with a reason such as `no Course with number 'M1'`.
 4. **`Consolidator`** walks records in the order you give them, oldest first,
-   and merges them into one record per key, after stripping whitespace.
+   and merges them into one record per key, after stripping leading and
+   trailing whitespace from string values (see
+   [Blank values and whitespace](#blank-values-and-whitespace)).
 5. **`Upsert`** sends the consolidated keys to the database, which matches
    them to stored rows by its own rules. It bulk-inserts the new ones (filling
    gaps from `defaults`). For each existing row it merges the incoming values
@@ -60,6 +62,31 @@ mapping.
    conflicts found in `Review` fields.
 
 Nothing is committed: the caller owns the transaction.
+
+### Blank values and whitespace
+
+Records often come from text files, so hercpysert cleans their values the
+same way everywhere:
+
+* **Strings are stripped.** The Consolidator and the Lookups remove leading
+  and trailing whitespace from every string value, key fields included,
+  before comparing or storing it. The stripped value is what gets written:
+  `" Ann "` is stored as `"Ann"`, and `" A1"` and `"A1"` are the same key.
+  Other types are left as they are.
+* **`None` and `""` are blank,** and so is a string of only whitespace,
+  because it is stripped to `""` first.
+* **A blank value carries no information.** It never overwrites a stored
+  value, never reaches a combiner and never counts as a conflict. A blank
+  key field makes the record unusable ("no usable key"), unless its column
+  is nullable, in which case the key holds `NULL`. A blank lookup value fills
+  its field with `None`, and a blank foreign key isn't checked.
+* **Stored values aren't cleaned.** A stored `" Ann "` stays as it is until a
+  new value replaces it, and a stored `""` counts as blank, so any incoming
+  value fills it.
+
+`Upsert` expects a Consolidator's output and doesn't strip values itself;
+call it through an `Updater`, or consolidate first. To compare values while
+ignoring padding without changing them, use the `Trimmed` comparer.
 
 ### Field settings
 
@@ -103,6 +130,22 @@ updater = Updater.from_dict(Enrollment, {
 it is, such as `in field_settings.score`. Names are looked up in the `Catalog`s
 `COMBINERS` and `COMPARERS`; `COMBINERS.register(MyCombiner)` adds your own, or
 pass your own `Catalog` to any of these functions.
+
+### Query size
+
+Upsert, its foreign key checks and the Lookups each send a batch's keys to
+the database in as few queries as they can. A `Batching` sets how big one
+query may be: `max_parameters` bound parameters and `max_keys` keys, each of
+which is one `SELECT` in a `UNION ALL`. By default they read the limits from
+the database when a batch runs. Only SQLite reports its limits, so for other
+databases pass one yourself:
+
+```python
+updater = Updater.for_model(Enrollment, batching=Batching(max_parameters=2000, max_keys=500))
+```
+
+In `Updater.from_dict`, write it as `"batching": {"max_parameters": 2000,
+"max_keys": 500}`. Smaller limits make more, smaller queries.
 
 ### Lookups
 

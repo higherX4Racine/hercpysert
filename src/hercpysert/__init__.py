@@ -17,6 +17,7 @@ from .comparers import CaseInsensitive, Exact, Rounded, Trimmed, UtcNaive
 from .consolidate import Consolidator
 from .field_settings import FieldSettings, field_settings_from_dict
 from .inspector import Inspector, Reference
+from .key_table import Batching
 from .lookups import Lookup, Lookups
 from .merger import Merger
 from .references import ReferenceCheck
@@ -30,6 +31,7 @@ __all__ = [
     "COMBINERS",
     "COMPARERS",
     "Add",
+    "Batching",
     "CaseInsensitive",
     "Catalog",
     "Combiner",

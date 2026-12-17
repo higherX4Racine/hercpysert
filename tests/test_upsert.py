@@ -8,6 +8,7 @@ with plain ORM inserts.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
 from typing import Any
 
@@ -17,6 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Session
 
 from hercpysert import (
     Add,
+    Batching,
     CaseInsensitive,
     Concatenate,
     FieldSettings,
@@ -34,7 +36,6 @@ from hercpysert import (
 )
 from hercpysert.upsert import (
     AMBIGUOUS_KEY,
-    MAX_KEYS_PER_LOOKUP,
     SHARED_PRIMARY_KEY,
     SHARED_ROW,
     TAKEN_PRIMARY_KEY,
@@ -80,10 +81,16 @@ def requires_sqlite(session: Session) -> None:
 
 def test_settings_are_kept() -> None:
     defaults = {"visits": 0}
-    upsert = Upsert(Inspector(Member), {"visits": FieldSettings(comparer=Rounded())}, defaults, 7)
+    batching = Batching(max_parameters=7)
+    upsert = Upsert(
+        Inspector(Member),
+        {"visits": FieldSettings(comparer=Rounded())},
+        defaults,
+        batching=batching,
+    )
     defaults["visits"] = 5
     assert upsert.defaults == {"visits": 0}  # a copy, not the caller's dict
-    assert upsert.chunk_size == 7
+    assert upsert.batching is batching
     assert upsert.field_settings["visits"] == FieldSettings(comparer=Rounded())
     assert upsert.field_settings["name"] == FieldSettings()
 
@@ -420,25 +427,34 @@ def test_apply_leaves_the_transaction_to_the_caller(db_session: Session) -> None
 
 
 @pytest.mark.parametrize(
-    ("chunk_size", "selects"),
-    [(1000, 1), (4, 3), (1, 5)],
-    ids=["one-query", "two-keys-each", "one-key-each"],
+    ("batching", "selects"),
+    [
+        (Batching(max_parameters=1000), 1),
+        (Batching(max_parameters=4), 3),
+        (Batching(max_parameters=1), 5),
+        (Batching(max_parameters=1000, max_keys=2), 3),
+    ],
+    ids=["one-query", "two-keys-each", "one-key-each", "key-limit"],
 )
-def test_lookups_are_chunked(db_session: Session, chunk_size: int, selects: int) -> None:
+def test_lookups_are_chunked(db_session: Session, batching: Batching, selects: int) -> None:
     # each key costs two parameters: its position and its value
     records = [{"number": n, "name": f"Member {n}"} for n in range(5)]
     with StatementLog(db_session) as log:
-        result = apply(db_session, Member, records, chunk_size=chunk_size)
+        result = apply(db_session, Member, records, batching=batching)
     assert len(result.added) == 5
     assert len(log.selects) == selects
 
 
-def test_lookups_stay_under_sqlites_union_limit(db_session: Session) -> None:
-    count = 2 * MAX_KEYS_PER_LOOKUP + 1
-    records = [{"id": n} for n in range(count)]
+def test_lookups_follow_the_databases_own_limits(db_session: Session) -> None:
+    if db_session.get_bind().dialect.name != "sqlite":
+        pytest.skip("only SQLite reports its limits")
+    driver_connection = db_session.connection().connection.dbapi_connection
+    assert isinstance(driver_connection, sqlite3.Connection)
+    driver_connection.setlimit(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 3)
+    records = [{"id": n} for n in range(7)]
     with StatementLog(db_session) as log:
-        result = apply(db_session, Tag, records, chunk_size=10**6)
-    assert len(result.added) == count
+        result = apply(db_session, Tag, records)
+    assert len(result.added) == 7
     assert len(log.selects) == 3
 
 
@@ -502,7 +518,7 @@ def test_null_and_non_null_keys_are_matched(db_session: Session, member_id: int)
             enrollment(member_id, LATER, None),
             enrollment(member_id, LATER, END),
         ],
-        chunk_size=1,
+        batching=Batching(max_parameters=1),
     )
     assert result == UpdateResult(
         added=[(member_id, LATER, None), (member_id, LATER, END)],
@@ -587,7 +603,7 @@ def test_new_rows_sharing_a_primary_key_are_rejected(db_session: Session) -> Non
 def test_primary_key_lookups_are_chunked(db_session: Session) -> None:
     db_session.execute(insert(Member), [{"id": 102, "number": 9, "name": "Zed"}])
     records = [{"number": n, "id": 100 + n, "name": f"M{n}"} for n in (1, 2, 3)]
-    result = apply(db_session, Member, records, chunk_size=2)
+    result = apply(db_session, Member, records, batching=Batching(max_parameters=2))
     assert result == UpdateResult(added=[(1,), (3,)], rejected=[((2,), TAKEN_PRIMARY_KEY)])
 
 

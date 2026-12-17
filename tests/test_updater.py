@@ -8,6 +8,7 @@ end-to-end tests run real ones against the test database.
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from hercpysert import (
     Add,
+    Batching,
     CaseInsensitive,
     Concatenate,
     Consolidator,
@@ -36,12 +38,13 @@ from .helpers.db import Coach, Enrollment, Member, add_member, assert_stored, co
 
 def test_for_model_shares_one_inspector_and_settings() -> None:
     settings = {"visits": FieldSettings(Add())}
-    updater = Updater.for_model(Member, settings, {"visits": 0}, 50)
+    batching = Batching(max_parameters=50)
+    updater = Updater.for_model(Member, settings, {"visits": 0}, batching=batching)
     assert updater.consolidator.inspector is updater.upsert.inspector
     assert updater.consolidator.inspector.model is Member
     assert updater.consolidator.field_settings == updater.upsert.field_settings
     assert updater.upsert.defaults == {"visits": 0}
-    assert updater.upsert.chunk_size == 50
+    assert updater.upsert.batching is batching
 
 
 def test_halves_must_share_a_model() -> None:
@@ -80,18 +83,32 @@ def test_from_dict_matches_for_model() -> None:
                 "name": {"comparer": "CaseInsensitive"},
             },
             "defaults": {"visits": 0},
-            "chunk_size": 50,
+            "batching": {"max_parameters": 50, "max_keys": 10},
         },
     )
     expected = Updater.for_model(
         Member,
         {"visits": FieldSettings(Add()), "name": FieldSettings(comparer=CaseInsensitive())},
         {"visits": 0},
-        50,
     )
     assert updater.upsert.field_settings == expected.upsert.field_settings
     assert updater.upsert.defaults == {"visits": 0}
-    assert updater.upsert.chunk_size == 50
+    assert updater.upsert.batching == Batching(max_parameters=50, max_keys=10)
+
+
+@pytest.mark.parametrize(
+    ("batching", "error", "message"),
+    [
+        ({"max_parameters": 0}, ValueError, "must be at least 1"),
+        ({"max_params": 10}, ValueError, r"unknown batching keys \['max_params'\]"),
+        ({"max_keys": 10}, TypeError, "max_parameters"),
+        (500, TypeError, "batching must be a mapping"),
+    ],
+)
+def test_from_dict_notes_bad_batching(batching: Any, error: type[Exception], message: str) -> None:
+    with pytest.raises(error, match=message) as caught:
+        Updater.from_dict(Member, {"batching": batching})
+    assert caught.value.__notes__ == ["in batching"]
 
 
 def test_from_dict_with_nothing_is_for_model() -> None:
@@ -99,7 +116,7 @@ def test_from_dict_with_nothing_is_for_model() -> None:
     expected = Updater.for_model(Member)
     assert updater.upsert.field_settings == expected.upsert.field_settings
     assert updater.upsert.defaults == {}
-    assert updater.upsert.chunk_size == 1000
+    assert updater.upsert.batching is None
 
 
 def test_from_dict_refuses_unknown_keys() -> None:

@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import DeclarativeBase, InstrumentedAttribute, Session
 
 from .inspector import Inspector
-from .key_table import keys_per_lookup, numbered_keys
+from .key_table import Batching, numbered_keys
 from .plain_data import check_entry
 from .text import clean, is_blank
 from .typedefs import Record
@@ -158,7 +158,9 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
     ``match`` attribute, so the database's own collation and type rules
     decide what matches, as they do for keys and foreign keys. A record whose
     value matches no stored row, or matches several rows with different
-    results, is rejected. A blank value fills the field with None.
+    results, is rejected. String values are stripped of leading and trailing
+    whitespace before they are looked up, and a blank value (``None``, or
+    ``""`` after stripping) fills the field with None.
 
     Parameters
     ----------
@@ -166,8 +168,9 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
         Describes the model whose fields are filled.
     lookups: Sequence[Lookup]
         The lookups to apply, in order.
-    chunk_size: int
-        Roughly how many bound parameters each lookup query uses.
+    batching: Batching | None
+        How big each lookup query may be; None to read the limits from the
+        database when the batch runs (see :meth:`Batching.from_database`).
 
     Raises
     ------
@@ -177,11 +180,14 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
     """
 
     def __init__(
-        self, inspector: Inspector, lookups: Sequence[Lookup], chunk_size: int = 1000
+        self,
+        inspector: Inspector,
+        lookups: Sequence[Lookup],
+        batching: Batching | None = None,
     ) -> None:
         self.inspector = inspector
         self.lookups = tuple(lookups)
-        self.chunk_size = chunk_size
+        self.batching = batching
 
         model = inspector.model.__name__
         fields = {*inspector.primary_keys, *inspector.key_fields, *inspector.unconstrained_fields}
@@ -245,7 +251,8 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
     ) -> Iterator[tuple[Any, Any]]:
         r"""Each of ``values`` with each distinct result a stored row gives it."""
         types = [lookup.match.expression.type]
-        for chunk in batched(values, keys_per_lookup(self.chunk_size, 1)):
+        per_query = Batching.resolve(self.batching, session).keys_per_query(1)
+        for chunk in batched(values, per_query):
             requested = numbered_keys([(v,) for v in chunk], types)
             query = (
                 select(requested.c.i, lookup.result)

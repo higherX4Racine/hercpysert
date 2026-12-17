@@ -23,6 +23,12 @@
 .. autoclass:: hercpysert.Reference
 ```
 
+## Query Size
+
+```{eval-rst}
+.. autoclass:: hercpysert.Batching
+```
+
 ## Lookups
 
 ```{eval-rst}
