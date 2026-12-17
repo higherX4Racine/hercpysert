@@ -23,6 +23,17 @@
 .. autoclass:: hercpysert.Reference
 ```
 
+## Lookups
+
+```{eval-rst}
+.. automodule:: hercpysert.lookups
+   :no-members:
+
+.. autoclass:: hercpysert.Lookup
+
+.. autoclass:: hercpysert.Lookups
+```
+
 ## Reference Checks
 
 ```{eval-rst}

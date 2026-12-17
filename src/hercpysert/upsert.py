@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .field_settings import FieldSettings
 from .inspector import Inspector
-from .lookup import MAX_KEYS_PER_LOOKUP, keys_per_lookup, numbered_keys
+from .key_table import MAX_KEYS_PER_LOOKUP, keys_per_lookup, numbered_keys
 from .merger import Merger
 from .references import ReferenceCheck
 from .text import is_blank
@@ -124,10 +124,7 @@ class Upsert(Merger):
         is up to the caller.
         """
         result = UpdateResult()
-        if self.reference_check is not None:
-            dangling = self.reference_check.problems(session, consolidated)
-            result.rejected.extend(dangling.items())
-            consolidated = {k: r for k, r in consolidated.items() if k not in dangling}
+        consolidated = self._without_dangling_references(session, consolidated, result)
         existing, conflicts = self._fetch_existing(session, list(consolidated))
         new_rows: list[tuple[Key, Record]] = []
         update_rows: list[Record] = []
@@ -158,6 +155,16 @@ class Upsert(Merger):
         if update_rows:
             session.execute(update(self.inspector.model), update_rows)
         return result
+
+    def _without_dangling_references(
+        self, session: Session, consolidated: Mapping[Key, Record], result: UpdateResult
+    ) -> Mapping[Key, Record]:
+        r"""The records whose foreign keys all point at stored rows; the rest are rejected."""
+        if self.reference_check is None:
+            return consolidated
+        dangling = self.reference_check.problems(session, consolidated)
+        result.rejected.extend(dangling.items())
+        return {key: record for key, record in consolidated.items() if key not in dangling}
 
     def _merged_changes(
         self, key: Key, stored: Record, incoming: Record, result: UpdateResult
@@ -270,7 +277,7 @@ class Upsert(Merger):
     def _key_table(
         self, value_fields: list[str], pattern: NullPattern, chunk: Sequence[Key]
     ) -> Subquery:
-        r"""The chunk's keys as :func:`~hercpysert.lookup.numbered_keys`, without NULL fields."""
+        r"""The chunk's keys as :func:`~hercpysert.key_table.numbered_keys`, without NULL fields."""
         types = [self.inspector.column_type(f) for f in value_fields]
         values = [[v for v, null in zip(key, pattern) if not null] for key in chunk]
         return numbered_keys(values, types)

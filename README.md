@@ -24,13 +24,18 @@ mapping.
    constraint (at most one besides the primary key, of one or more columns),
    the nullable fields in that constraint, the remaining "unconstrained" fields,
    the fields a new row must supply, and its foreign keys.
-2. **`Merger`** holds the per-field rules that the next two classes inherit:
+2. **`Merger`** holds the per-field rules that Consolidator and Upsert inherit:
    `merge(field, older, newer)` combines two values, and `compare(field,
    value)` decides whether two values are the same. A blank value (`None` or
    `""`) never overwrites anything.
-3. **`Consolidator`** walks records in the order you give them, oldest first,
+3. **`Lookups`**, if you give any, fill fields from stored rows of other
+   models first, such as a `course_id` found from a record's course number.
+   The database matches the values, so a filled field can be part of the
+   key. A record whose value matches no stored row, or several rows that
+   disagree, is rejected with a reason such as `no Course with number 'M1'`.
+4. **`Consolidator`** walks records in the order you give them, oldest first,
    and merges them into one record per key, after stripping whitespace.
-4. **`Upsert`** sends the consolidated keys to the database, which matches
+5. **`Upsert`** sends the consolidated keys to the database, which matches
    them to stored rows by its own rules. It bulk-inserts the new ones (filling
    gaps from `defaults`). For each existing row it merges the incoming values
    into the stored ones, treating the stored row as the oldest record, and
@@ -50,7 +55,7 @@ mapping.
    checked, and a record can't refer to another record in the same batch, so
    load the tables a model refers to first. Pass `check_references=False` to
    skip the check.
-5. **`Updater`** runs the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
+6. **`Updater`** runs the Lookups, the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
    listing the keys added, the fields changed, the records rejected and the
    conflicts found in `Review` fields.
 
@@ -98,6 +103,24 @@ updater = Updater.from_dict(Enrollment, {
 it is, such as `in field_settings.score`. Names are looked up in the `Catalog`s
 `COMBINERS` and `COMPARERS`; `COMBINERS.register(MyCombiner)` adds your own, or
 pass your own `Catalog` to any of these functions.
+
+### Lookups
+
+```python
+from hercpysert import Lookup, Updater
+
+updater = Updater.for_model(
+    Section,
+    lookups=[Lookup("course_id", Course.number, Course.id, source="course_number")],
+)
+```
+
+Each `Lookup` fills `field` from the stored row whose `match` equals the
+record's `source` value (`field` itself if no source is given). `match` and
+`result` must belong to one model. In `Updater.from_dict`, write a lookup as
+`{"field": "course_id", "match": "Course.number", "result": "Course.id",
+"source": "course_number"}`; model names are found among the models that
+share the updated model's declarative base.
 
 ### Conflicts for review
 

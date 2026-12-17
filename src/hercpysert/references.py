@@ -12,7 +12,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from .inspector import Reference
-from .lookup import keys_per_lookup, numbered_keys
+from .key_table import keys_per_lookup, numbered_keys
 from .text import is_blank
 from .typedefs import Key, Record
 

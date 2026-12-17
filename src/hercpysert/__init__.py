@@ -17,6 +17,7 @@ from .comparers import CaseInsensitive, Exact, Rounded, Trimmed, UtcNaive
 from .consolidate import Consolidator
 from .field_settings import FieldSettings, field_settings_from_dict
 from .inspector import Inspector, Reference
+from .lookups import Lookup, Lookups
 from .merger import Merger
 from .references import ReferenceCheck
 from .typedefs import Combiner, Comparer, Conflict, FieldNames, Key, Record
@@ -44,6 +45,8 @@ __all__ = [
     "Inspector",
     "Key",
     "Least",
+    "Lookup",
+    "Lookups",
     "LogicalOr",
     "Merger",
     "Overwrite",
