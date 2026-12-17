@@ -18,6 +18,9 @@ from sqlalchemy.orm import Session
 from hercpysert import (
     Add,
     Batching,
+    Lookup,
+    Lookups,
+    Record,
     CaseInsensitive,
     Concatenate,
     Consolidator,
@@ -143,35 +146,95 @@ def test_from_dict_settings_are_checked_against_the_model() -> None:
 # ---- orchestration ----------------------------------------------------------------
 
 
-def test_run_passes_merged_records_and_lists_batch_problems_first() -> None:
+def mock_parts() -> tuple[Any, Any]:
+    r"""An autospec Consolidator and Upsert for Member."""
     consolidator = create_autospec(Consolidator, instance=True)
     upsert = create_autospec(Upsert, instance=True)
     # instance attributes are invisible to autospec, so set them directly
     consolidator.inspector = upsert.inspector = Inspector(Member)
     consolidator.field_settings = upsert.field_settings = {}
+    return consolidator, upsert
+
+
+def test_run_adds_each_step_to_one_result_in_order() -> None:
+    consolidator, upsert = mock_parts()
     merged = {(1,): {"number": 1}}
     within = ((1,), "name", "Ann", "Bo")
     consolidator.consolidate.return_value = (merged, [{"name": "x"}, {"name": "y"}], [within])
     stored = ((1,), "name", "Annie", "Ann")
-    upsert.apply.return_value = UpdateResult(
-        added=[(1,)], rejected=[((2,), "why")], conflicts=[stored]
-    )
+
+    def apply(_session: Any, _merged: Any, result: UpdateResult) -> UpdateResult:
+        result.added.append((1,))
+        result.rejected.append(((2,), "why"))
+        result.conflicts.append(stored)
+        return result
+
+    upsert.apply.side_effect = apply
+
+    def screen(_session: Any, records: Any, result: UpdateResult) -> list[Record]:
+        kept = []
+        for record in records:
+            if record.get("number") == 0:
+                result.rejected.append((record, "screened out"))
+            else:
+                kept.append({**record, "screened": True})
+        return kept
+
     session = create_autospec(Session, instance=True)
-    records = [{"number": 1}]
+    records = [{"number": 0}, {"number": 1}]
 
-    result = Updater(consolidator, upsert).run(session, records)
+    result = Updater(consolidator, upsert, (screen,)).run(session, records)
 
-    consolidator.consolidate.assert_called_once_with(records)
-    upsert.apply.assert_called_once_with(session, merged)
+    consolidator.consolidate.assert_called_once_with([{"number": 1, "screened": True}])
+    upsert.apply.assert_called_once_with(session, merged, result)
     assert result == UpdateResult(
         added=[(1,)],
         rejected=[
+            ({"number": 0}, "screened out"),
             ({"name": "x"}, "no usable key"),
             ({"name": "y"}, "no usable key"),
             ((2,), "why"),
         ],
         conflicts=[within, stored],
     )
+
+
+def test_screens_run_in_order_each_on_what_the_last_kept() -> None:
+    consolidator, upsert = mock_parts()
+    consolidator.consolidate.return_value = ({}, [], [])
+    upsert.apply.side_effect = lambda _session, _merged, result: result
+    seen: list[list[Record]] = []
+
+    def doubler(_session: Any, records: Any, _result: UpdateResult) -> list[Record]:
+        records = list(records)
+        seen.append(records)
+        return [r for record in records for r in (record, dict(record))]
+
+    def counter(_session: Any, records: Any, _result: UpdateResult) -> list[Record]:
+        records = list(records)
+        seen.append(records)
+        return records
+
+    Updater(consolidator, upsert, (doubler, counter)).run(
+        create_autospec(Session, instance=True), [{"number": 1}]
+    )
+    assert [len(batch) for batch in seen] == [1, 2]
+
+
+def test_for_model_puts_screens_before_lookups() -> None:
+    def screen(_session: Any, records: Any, _result: UpdateResult) -> Any:
+        return records
+
+    lookup = Lookup("member_id", Member.number, Member.id)
+    updater = Updater.for_model(Enrollment, screens=[screen], lookups=[lookup])
+    assert updater.screens[0] is screen
+    assert isinstance(updater.screens[1], Lookups)
+
+
+def test_upsert_apply_makes_a_result_if_none_is_given(db_session: Session) -> None:
+    upsert = Upsert(Inspector(Member))
+    result = upsert.apply(db_session, {(1,): {"number": 1, "name": "Ann"}})
+    assert result == UpdateResult(added=[(1,)])
 
 
 # ---- end to end ----------------------------------------------------------------------

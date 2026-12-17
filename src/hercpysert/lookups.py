@@ -23,6 +23,7 @@ from .key_table import Batching, numbered_keys
 from .plain_data import check_entry
 from .text import clean, is_blank
 from .typedefs import Record
+from .update_result import UpdateResult
 
 
 def model_attribute(base: type[DeclarativeBase], dotted: str) -> InstrumentedAttribute[Any]:
@@ -154,6 +155,9 @@ class Outcomes:  # pylint: disable=too-few-public-methods  # one job, one method
 class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
     r"""Fill a model's fields from stored rows, for a whole batch of records at once.
 
+    Lookups is a :class:`~hercpysert.screens.Screen`: an Updater calls it
+    before consolidating, since a filled field may be part of the key.
+
     Each lookup's distinct values are sent to the database and joined to its
     ``match`` attribute, so the database's own collation and type rules
     decide what matches, as they do for keys and foreign keys. A record whose
@@ -199,22 +203,21 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
                 raise ValueError(f"two lookups fill {model}.{lookup.field}")
             filled.add(lookup.field)
 
-    def apply(
-        self, session: Session, records: Iterable[Record]
-    ) -> tuple[list[Record], list[tuple[Record, str]]]:
+    def __call__(
+        self, session: Session, records: Iterable[Record], result: UpdateResult
+    ) -> list[Record]:
         r"""Fill the lookups' fields in each record.
 
         Returns
         -------
-        tuple[list[Record], list[tuple[Record, str]]]
-            The records with their fields filled, in the order given; and the
-            records that couldn't be filled, as given, each with every reason
-            joined by ``"; "``.
+        list[Record]
+            The records with their fields filled, in the order given. Each
+            record that couldn't be filled is added to ``result.rejected`` as
+            given, with every reason joined by ``"; "``.
         """
         records = list(records)
         outcomes = [self._outcomes(session, lookup, records) for lookup in self.lookups]
         filled: list[Record] = []
-        rejected: list[tuple[Record, str]] = []
         for record in records:
             translated = dict(record)
             reasons = []
@@ -227,10 +230,10 @@ class Lookups:  # pylint: disable=too-few-public-methods  # one job, one method
                 if reason is not None:
                     reasons.append(reason)
             if reasons:
-                rejected.append((record, "; ".join(reasons)))
+                result.rejected.append((record, "; ".join(reasons)))
             else:
                 filled.append(translated)
-        return filled, rejected
+        return filled
 
     def _outcomes(self, session: Session, lookup: Lookup, records: Sequence[Record]) -> Outcomes:
         r"""Look up every distinct non-blank value that ``records`` give ``lookup``."""

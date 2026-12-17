@@ -119,17 +119,24 @@ class Upsert(Merger):
                 f"{sorted(unknown)}"
             )
 
-    def apply(self, session: Session, consolidated: Mapping[Key, Record]) -> UpdateResult:
+    def apply(
+        self,
+        session: Session,
+        consolidated: Mapping[Key, Record],
+        result: UpdateResult | None = None,
+    ) -> UpdateResult:
         r"""Insert records whose keys are new; merge the rest into stored rows.
 
         ``consolidated`` is the first value returned by
-        ``Consolidator.consolidate``. A record is rejected if a foreign key
+        ``Consolidator.consolidate``. What the Upsert does is added to
+        ``result``, after anything already in it, and ``result`` is returned;
+        a new UpdateResult is made if none is given. A record is rejected if a foreign key
         points at a row that isn't stored, if its key matches several stored
         rows, if it matches the same stored row as another record, or if it is
         new and its supplied primary key is taken. Nothing is committed: that
         is up to the caller.
         """
-        result = UpdateResult()
+        result = UpdateResult() if result is None else result
         consolidated = self._without_dangling_references(session, consolidated, result)
         existing, conflicts = self._fetch_existing(session, list(consolidated))
         new_rows: list[tuple[Key, Record]] = []

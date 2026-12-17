@@ -32,8 +32,10 @@ r"""Fill an Enrollment's ``member_id`` from a record's ``member_number``."""
 
 
 def fill(session: Session, lookups: list[Lookup], records: list[Record], **kwargs: Any) -> Any:
-    r"""Apply ``lookups`` for Enrollment to ``records``."""
-    return Lookups(Inspector(Enrollment), lookups, **kwargs).apply(session, records)
+    r"""Apply ``lookups`` for Enrollment to ``records``: the filled records and the rejected."""
+    result = UpdateResult()
+    filled = Lookups(Inspector(Enrollment), lookups, **kwargs)(session, records, result)
+    return filled, result.rejected
 
 
 # ---- naming attributes -------------------------------------------------------------
@@ -277,14 +279,15 @@ def test_updater_lists_lookup_rejections_first(db_session: Session) -> None:
 
 
 def test_updater_without_lookups_has_none() -> None:
-    assert Updater.for_model(Enrollment).lookups is None
+    assert not Updater.for_model(Enrollment).screens
 
 
 def test_updater_from_dict_reads_lookups() -> None:
     entry = {"field": "member_id", "match": "Member.number", "result": "Member.id"}
     updater = Updater.from_dict(Enrollment, {"lookups": [entry]})
-    assert updater.lookups is not None
-    assert updater.lookups.lookups == (Lookup("member_id", Member.number, Member.id),)
+    (lookups,) = updater.screens
+    assert isinstance(lookups, Lookups)
+    assert lookups.lookups == (Lookup("member_id", Member.number, Member.id),)
 
 
 def test_updater_from_dict_notes_which_lookup_is_wrong() -> None:
@@ -301,4 +304,14 @@ def test_updater_lookups_must_be_for_its_model() -> None:
     updater = Updater.for_model(Enrollment)
     lookups = Lookups(Inspector(Member), [Lookup("nickname", Member.name, Member.nickname)])
     with pytest.raises(ValueError, match="Lookups are for Member but Upsert is for Enrollment"):
-        Updater(updater.consolidator, updater.upsert, lookups)
+        Updater(updater.consolidator, updater.upsert, (lookups,))
+
+
+def test_lookups_add_to_rejections_already_in_the_result(db_session: Session) -> None:
+    result = UpdateResult(rejected=[({"x": 1}, "earlier")])
+    lookups = Lookups(Inspector(Enrollment), [BY_NUMBER])
+    assert not lookups(db_session, [{"member_number": 99}], result)
+    assert result.rejected == [
+        ({"x": 1}, "earlier"),
+        ({"member_number": 99}, "no Member with number 99"),
+    ]

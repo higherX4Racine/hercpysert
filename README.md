@@ -28,8 +28,10 @@ mapping.
    `merge(field, older, newer)` combines two values, and `compare(field,
    value)` decides whether two values are the same. A blank value (`None` or
    `""`) never overwrites anything.
-3. **`Lookups`**, if you give any, fill fields from stored rows of other
-   models first, such as a `course_id` found from a record's course number.
+3. **Screens**, if you give any, check or change the records first. A screen
+   is any `(session, records, result) -> records` callable that passes on
+   the records it accepts and adds the rest to `result.rejected`. **`Lookups`**
+   is one: it fills fields from stored rows of other models, such as a `course_id` found from a record's course number.
    The database matches the values, so a filled field can be part of the
    key. A record whose value matches no stored row, or several rows that
    disagree, is rejected with a reason such as `no Course with number 'M1'`.
@@ -57,9 +59,10 @@ mapping.
    checked, and a record can't refer to another record in the same batch, so
    load the tables a model refers to first. Pass `check_references=False` to
    skip the check.
-6. **`Updater`** runs the Lookups, the Consolidator and the Upsert in sequence and returns an **`UpdateResult`**
-   listing the keys added, the fields changed, the records rejected and the
-   conflicts found in `Review` fields.
+6. **`Updater`** runs the screens, the Consolidator and the Upsert in
+   sequence, each adding to one **`UpdateResult`** that lists the keys added,
+   the fields changed, the records rejected and the conflicts found in
+   `Review` fields.
 
 Nothing is committed: the caller owns the transaction.
 
@@ -164,6 +167,31 @@ record's `source` value (`field` itself if no source is given). `match` and
 `{"field": "course_id", "match": "Course.number", "result": "Course.id",
 "source": "course_number"}`; model names are found among the models that
 share the updated model's declarative base.
+
+### Screens
+
+A screen checks or changes records before they are consolidated. It is any
+callable that takes the session, the records and the batch's `UpdateResult`,
+returns the records that pass, and adds each record it refuses to
+`result.rejected` with the reason. It may also turn one record into several,
+or into none:
+
+```python
+def no_test_students(session, records, result):
+    kept = []
+    for record in records:
+        if record.get("family_name") == "TEST":
+            result.rejected.append((record, "a test student"))
+        else:
+            kept.append(record)
+    return kept
+
+updater = Updater.for_model(Student, screens=[no_test_students], lookups=[...])
+```
+
+`Updater.for_model` runs `screens` in order and then the `lookups`, so a screen
+can supply the values the lookups look up. Screens are code, so
+`Updater.from_dict` takes only lookups.
 
 ### Conflicts for review
 

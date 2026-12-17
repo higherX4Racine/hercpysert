@@ -29,6 +29,13 @@
 .. autoclass:: hercpysert.Batching
 ```
 
+## Screens
+
+```{eval-rst}
+.. autoclass:: hercpysert.Screen
+   :members: __call__
+```
+
 ## Lookups
 
 ```{eval-rst}

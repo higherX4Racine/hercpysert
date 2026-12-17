@@ -4,7 +4,7 @@ r"""Consolidate incoming records and write them to the database in one step."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import DeclarativeBase, Session
@@ -16,6 +16,7 @@ from .inspector import Inspector
 from .key_table import Batching
 from .lookups import Lookup, Lookups
 from .plain_data import check_entry
+from .screens import Screen
 from .typedefs import Combiner, Comparer, Record
 from .update_result import UpdateResult
 from .upsert import Upsert
@@ -23,7 +24,7 @@ from .upsert import Upsert
 
 @dataclass
 class Updater:
-    r"""Fill fields by lookups, run a Consolidator over the records, then apply an Upsert.
+    r"""Run screens over incoming records, consolidate them, then apply an Upsert.
 
     The caller decides the order of the records (oldest first) and owns the
     transaction: ``run`` neither sorts nor commits.
@@ -34,14 +35,15 @@ class Updater:
         Folds the incoming records into one record per key.
     upsert: Upsert
         Writes the consolidated records to the database.
-    lookups: Lookups | None
-        Fills fields from stored rows before the records are consolidated,
-        since a filled field may be part of the key; None for no lookups.
+    screens: tuple[Screen, ...]
+        Steps that check or change the records before they are consolidated,
+        in order, such as a :class:`~hercpysert.Lookups`; see
+        :class:`~hercpysert.screens.Screen`.
     """
 
     consolidator: Consolidator
     upsert: Upsert
-    lookups: Lookups | None = None
+    screens: tuple[Screen, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         consolidated = self.consolidator.inspector.model
@@ -51,11 +53,13 @@ class Updater:
                 f"Consolidator is for {consolidated.__name__} "
                 f"but Upsert is for {written.__name__}"
             )
-        if self.lookups is not None and self.lookups.inspector.model is not written:
-            raise ValueError(
-                f"Lookups are for {self.lookups.inspector.model.__name__} "
-                f"but Upsert is for {written.__name__}"
-            )
+        self.screens = tuple(self.screens)
+        for screen in self.screens:
+            if isinstance(screen, Lookups) and screen.inspector.model is not written:
+                raise ValueError(
+                    f"Lookups are for {screen.inspector.model.__name__} "
+                    f"but Upsert is for {written.__name__}"
+                )
         if self.consolidator.field_settings != self.upsert.field_settings:
             raise ValueError(
                 f"Consolidator and Upsert for {consolidated.__name__} "
@@ -71,13 +75,16 @@ class Updater:
         *,
         batching: Batching | None = None,
         check_references: bool = True,
+        screens: Sequence[Screen] = (),
         lookups: Sequence[Lookup] = (),
     ) -> Updater:
         r"""Build an Updater whose parts share one Inspector of ``model``.
 
-        ``lookups`` become a :class:`~hercpysert.Lookups`; the other arguments
-        after ``model`` are passed on to the Consolidator and the Upsert. See
-        :class:`Upsert` for what each does.
+        ``screens`` run first, in order, then ``lookups`` as one
+        :class:`~hercpysert.Lookups`, so a screen can supply the values the
+        lookups look up. The other arguments after ``model`` are passed on to
+        the Consolidator and the Upsert; see :class:`Upsert` for what each
+        does.
         """
         inspector = Inspector(model)
         return cls(
@@ -89,7 +96,7 @@ class Updater:
                 batching=batching,
                 check_references=check_references,
             ),
-            Lookups(inspector, lookups, batching) if lookups else None,
+            (*screens, Lookups(inspector, lookups, batching)) if lookups else tuple(screens),
         )
 
     @classmethod
@@ -174,18 +181,17 @@ class Updater:
         )
 
     def run(self, session: Session, records: Iterable[Record]) -> UpdateResult:
-        r"""Fill ``records``' lookup fields, consolidate them in the order given, and apply them.
+        r"""Screen ``records``, consolidate them in the order given, and apply them.
 
-        ``rejected`` lists, in this order: the records a lookup couldn't fill,
-        the records no key could be read from, and the records the Upsert
-        rejected. Likewise, conflicts within the batch come before conflicts
-        with stored rows.
+        Each step adds to one UpdateResult in turn, so ``rejected`` lists the
+        records the screens refused, then those no key could be read from,
+        then those the Upsert rejected. Likewise, conflicts within the batch
+        come before conflicts with stored rows.
         """
-        unfilled: list[tuple[Record, str]] = []
-        if self.lookups is not None:
-            records, unfilled = self.lookups.apply(session, records)
+        result = UpdateResult()
+        for screen in self.screens:
+            records = screen(session, records, result)
         merged, unkeyed, conflicts = self.consolidator.consolidate(records)
-        result = self.upsert.apply(session, merged)
-        result.rejected[:0] = [*unfilled, *((record, "no usable key") for record in unkeyed)]
-        result.conflicts[:0] = conflicts
-        return result
+        result.rejected.extend((record, "no usable key") for record in unkeyed)
+        result.conflicts.extend(conflicts)
+        return self.upsert.apply(session, merged, result)
